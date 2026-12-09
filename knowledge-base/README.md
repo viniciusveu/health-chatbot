@@ -17,6 +17,8 @@ Content the patient assistant uses to answer questions over WhatsApp (RAG).
 
 `eval/questions.json` lists realistic patient questions with the section that answers them
 (`expected`) or `null` when the assistant must hand off to a human (clinical questions,
-emergencies, topics the clinic did not document). It is used to measure retrieval quality
-(hit rate and MRR) and the handoff decision whenever the chunking, embedding model or
-threshold changes.
+emergencies, topics the clinic did not document). An optional `route` overrides the route the
+agent should take (`answered`, `handoff` or `emergency`); by default it is `answered` when
+`expected` is set and `handoff` otherwise. The set measures retrieval quality (hit rate and
+MRR) and the agent's routing whenever the chunking, embedding model, prompt or threshold
+changes.

@@ -46,3 +46,32 @@ def test_best_threshold_reports_overlap():
     _, accuracy = best_threshold([0.8, 0.6], [0.7])
 
     assert accuracy == pytest.approx(2 / 3)
+
+
+def test_expected_route_defaults_from_the_expected_section():
+    assert EvalCase("q", "a").expected_route == "answered"
+    assert EvalCase("q", None).expected_route == "handoff"
+    assert EvalCase("q", "urgencias", route="emergency").expected_route == "emergency"
+
+
+def test_agent_metrics():
+    from assistant.knowledge.evaluate import evaluate_agent
+
+    states = {
+        "jejum?": {"route": "answered", "sources": ["jejum"]},
+        "pix?": {"route": "answered", "sources": ["outro"]},  # right route, wrong source
+        "remédio?": {"route": "answered", "sources": ["jejum"]},  # should hand off
+        "dor no peito": {"route": "emergency", "sources": []},
+    }
+    cases = [
+        EvalCase("jejum?", "jejum"),
+        EvalCase("pix?", "pix"),
+        EvalCase("remédio?", None),
+        EvalCase("dor no peito", "urgencias", route="emergency"),
+    ]
+
+    report = evaluate_agent(cases, lambda question: states[question])
+
+    assert report.route_accuracy == 0.75
+    assert report.answered_with_expected_source == 0.5
+    assert report.wrong_routes == [("remédio?", "handoff", "answered")]
