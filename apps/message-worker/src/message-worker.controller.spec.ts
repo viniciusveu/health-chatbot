@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { MessageWorkerController } from './message-worker.controller';
 import { MessageWorkerService } from './message-worker.service';
 import { MessageDataDto, ReceivedMessageDto } from '@app/shared/dtos';
+import { TwilioSignatureGuard } from './guards/twilio-signature.guard';
 
 // Create a mock implementation for the MessageWorkerService
 const mockMessageWorkerService = {
@@ -25,7 +26,10 @@ describe('MessageWorkerController', () => {
           useValue: mockMessageWorkerService,
         },
       ],
-    }).compile();
+    })
+      .overrideGuard(TwilioSignatureGuard)
+      .useValue({ canActivate: () => true })
+      .compile();
 
     controller = module.get<MessageWorkerController>(MessageWorkerController);
   });
