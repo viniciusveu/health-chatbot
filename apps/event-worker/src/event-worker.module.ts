@@ -8,6 +8,9 @@ import { APP_INTERCEPTOR } from '@nestjs/core';
 import { LoggingInterceptor } from '@app/logging/logging.interceptor';
 import { AuthModule } from '@app/auth';
 import { LoggingModule } from '@app/logging';
+import { HubSpotModule } from '@app/hubspot';
+import { HubSpotWebhookController } from './integrations/hubspot/hubspot-webhook.controller';
+import { HubSpotWebhookService } from './integrations/hubspot/hubspot-webhook.service';
 
 @Module({
   imports: [
@@ -18,10 +21,12 @@ import { LoggingModule } from '@app/logging';
       envFilePath: ['.env', 'apps/event-worker/.env'],
     }),
     QueueModule.register(QueuesEnum.CHATBOT),
+    HubSpotModule,
   ],
-  controllers: [EventWorkerController],
+  controllers: [EventWorkerController, HubSpotWebhookController],
   providers: [
     EventWorkerService,
+    HubSpotWebhookService,
     {
       provide: APP_INTERCEPTOR,
       useClass: LoggingInterceptor,
