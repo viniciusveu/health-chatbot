@@ -55,6 +55,7 @@ services:
       - "4000:4000"
     environment:
       - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672
+      - MESSAGE_WORKER_PORT=4000
     networks:
       - chatbot_net
     volumes:
