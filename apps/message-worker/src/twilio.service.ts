@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Twilio } from 'twilio';
-import { retryWithBackoff } from '@app/shared/helpers';
+import { parseNonNegativeNumber, retryWithBackoff } from '@app/shared/helpers';
 
 /**
  * Twilio has no idempotency key for creating messages, so a retry is only
@@ -75,7 +75,6 @@ export class TwilioService {
   }
 
   private numberFromConfig(key: string, fallback: number): number {
-    const value = Number(this.configService.get(key));
-    return Number.isFinite(value) && value >= 0 ? value : fallback;
+    return parseNonNegativeNumber(this.configService.get(key), fallback);
   }
 }
