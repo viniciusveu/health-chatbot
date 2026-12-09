@@ -9,7 +9,7 @@ flowchart LR
         D[Deal in the appointments pipeline]
     end
     subgraph EWG[event-worker]
-        W[POST /integrations/hubspot/webhook]
+        W["POST /integrations/hubspot/webhook"]
         S[feedback-received consumer]
     end
     CC[chatbot-core]
