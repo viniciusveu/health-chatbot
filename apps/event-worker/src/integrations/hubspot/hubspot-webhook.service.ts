@@ -100,9 +100,11 @@ export class HubSpotWebhookService {
         continue;
       }
 
-      if (!appointmentId) {
+      // A missing or malformed id will never succeed, so it is skipped
+      // instead of failing the batch and making HubSpot retry for 24 hours.
+      if (!appointmentId || !/^\d+$/.test(appointmentId.trim())) {
         this.logger.warn(
-          `Deal ${event.objectId} has no "${this.appointmentIdProperty}" property`,
+          `Deal ${event.objectId} has no valid "${this.appointmentIdProperty}": ${appointmentId}`,
         );
         result.ignored++;
         continue;
@@ -110,7 +112,10 @@ export class HubSpotWebhookService {
 
       try {
         const { duplicate } = await this.eventWorkerService.emitEvent(
-          { event: this.stageEvents.get(event.propertyValue), appointmentId },
+          {
+            event: this.stageEvents.get(event.propertyValue),
+            appointmentId: appointmentId.trim(),
+          },
           `hubspot:${event.portalId}:${event.eventId}`,
         );
         if (duplicate) {

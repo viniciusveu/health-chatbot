@@ -161,6 +161,18 @@ describe('HubSpotWebhookService', () => {
     expect(result.ignored).toBe(2);
   });
 
+  it('skips deals whose appointment id is not numeric', async () => {
+    const { service, hubSpotClient, eventWorkerService } = buildService();
+    hubSpotClient.batchReadDeals.mockResolvedValue([
+      deal('10', 'closedwon', 'APT-42'),
+    ]);
+
+    const result = await service.handle([stageChange()]);
+
+    expect(eventWorkerService.emitEvent).not.toHaveBeenCalled();
+    expect(result.ignored).toBe(1);
+  });
+
   it('uses the configured appointment id property', async () => {
     const { service, hubSpotClient, eventWorkerService } = buildService({
       HUBSPOT_APPOINTMENT_ID_PROPERTY: 'clinic_appointment_id',

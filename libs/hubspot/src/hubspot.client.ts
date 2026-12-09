@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { retryWithBackoff } from '@app/shared/helpers';
+import { parseNonNegativeNumber, retryWithBackoff } from '@app/shared/helpers';
 
 const DEFAULT_BASE_URL = 'https://api.hubapi.com';
 const DEFAULT_API_VERSION = '2026-09';
@@ -102,8 +102,9 @@ export class HubSpotClient {
       },
       {
         retries: 3,
-        baseDelayMs: Number(
-          this.configService.get('HUBSPOT_RETRY_BASE_DELAY_MS') ?? 500,
+        baseDelayMs: parseNonNegativeNumber(
+          this.configService.get('HUBSPOT_RETRY_BASE_DELAY_MS'),
+          500,
         ),
         maxDelayMs: 5_000,
         shouldRetry: isRetryableHubSpotError,
