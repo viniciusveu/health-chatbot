@@ -24,9 +24,10 @@ export class HubSpotApiError extends Error {
 }
 
 /**
- * Reads are idempotent, so unlike Twilio sends they can be retried on any
- * transient failure: rate limiting (429), server errors (5xx) and network
- * errors (fetch rejects with a TypeError).
+ * Every call this client makes is idempotent (reads, searches, and property
+ * updates that set absolute values), so unlike Twilio sends they can be
+ * retried on any transient failure: rate limiting (429), server errors (5xx)
+ * and network errors (fetch rejects with a TypeError).
  */
 export function isRetryableHubSpotError(error: unknown): boolean {
   if (error instanceof HubSpotApiError) {
@@ -65,6 +66,43 @@ export class HubSpotClient {
     }
 
     return results;
+  }
+
+  /**
+   * Ids of the deals whose `property` equals `value`. Search results come from
+   * an index that can lag a few seconds behind writes, which is fine for
+   * deals created long before the lookup.
+   */
+  async searchDealIds(
+    property: string,
+    value: string,
+    limit = 10,
+  ): Promise<string[]> {
+    const response = await this.request<{ results: HubSpotRecord[] }>(
+      'POST',
+      `/crm/objects/${this.apiVersion}/${DEALS_OBJECT_TYPE}/search`,
+      {
+        filterGroups: [
+          { filters: [{ propertyName: property, operator: 'EQ', value }] },
+        ],
+        properties: [property],
+        sorts: [],
+        limit,
+      },
+    );
+    return response.results.map((deal) => deal.id);
+  }
+
+  /** Partial update: only the given properties change. */
+  async updateDeal(
+    id: string,
+    properties: Record<string, string>,
+  ): Promise<void> {
+    await this.request(
+      'PATCH',
+      `/crm/objects/${this.apiVersion}/${DEALS_OBJECT_TYPE}/${encodeURIComponent(id)}`,
+      { properties },
+    );
   }
 
   private get apiVersion(): string {

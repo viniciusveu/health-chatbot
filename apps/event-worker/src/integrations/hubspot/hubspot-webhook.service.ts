@@ -14,7 +14,7 @@ import {
 
 const DEAL_STAGE_CHANGE = 'deal.propertyChange';
 const DEAL_STAGE_PROPERTY = 'dealstage';
-const DEFAULT_APPOINTMENT_ID_PROPERTY = 'appointment_id';
+export const DEFAULT_APPOINTMENT_ID_PROPERTY = 'appointment_id';
 
 /**
  * Parses HUBSPOT_DEAL_STAGE_EVENTS, e.g.

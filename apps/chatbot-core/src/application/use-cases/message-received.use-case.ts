@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { QueueClient } from '@app/queue';
 import { LoggingService } from '@app/logging';
 import { ContextOptions, InternalContextOptions } from '@app/shared/enums';
@@ -7,14 +7,18 @@ import { FeedbackRepository } from '../../infrastructure/repositories/feedback.r
 import { FeedbackType } from '@app/shared/enums/feedback-type.enum';
 import { Feedback } from '@prisma/client';
 import { AppointmentRepository } from '../../infrastructure/repositories/appointment.repository';
+import { IntegrationsGateway } from '../../infrastructure/providers/integrations.gateway';
 
 @Injectable()
 export class MessageReceivedUseCase {
+  private readonly logger = new Logger(MessageReceivedUseCase.name);
+
   constructor(
     private readonly appointmentRepository: AppointmentRepository,
     private readonly feedbackRepository: FeedbackRepository,
     private readonly loggingService: LoggingService,
     private readonly queueClient: QueueClient,
+    private readonly integrationsGateway: IntegrationsGateway,
   ) {}
 
   async execute(data: ReceivedMessageDto): Promise<void> {
@@ -75,13 +79,36 @@ export class MessageReceivedUseCase {
       return 'Sua nota deve ser entre 0 e 5. Por favor, envie um valor válido.';
     }
 
+    const rating = parseInt(userRating);
     await this.feedbackRepository.create({
       appointmentId: lastContext.appointmentId,
       type: FeedbackType.APPOINTMENT_FEEDBACK,
-      rating: parseInt(userRating),
+      rating,
     } as Feedback);
 
+    await this.publishFeedback(lastContext.appointmentId, rating);
+
     return 'Obrigado pela avaliação.';
+  }
+
+  /**
+   * The rating is saved above, so the database stays the source of truth.
+   * Failing to tell the CRM must not cost the patient the thank-you message.
+   */
+  private async publishFeedback(
+    appointmentId: number,
+    rating: number,
+  ): Promise<void> {
+    try {
+      await this.integrationsGateway.feedbackReceived({
+        appointmentId,
+        rating,
+      });
+    } catch (error) {
+      this.logger.error(
+        `Could not publish the rating of appointment ${appointmentId}: ${error}`,
+      );
+    }
   }
 
   async confirmAppointmentResponse(

@@ -114,3 +114,66 @@ describe('HubSpotClient.batchReadDeals', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('HubSpotClient deal search and update', () => {
+  let fetchMock: jest.SpyInstance;
+
+  beforeEach(() => {
+    fetchMock = jest.spyOn(global, 'fetch');
+  });
+
+  afterEach(() => fetchMock.mockRestore());
+
+  it('searches deals by an exact property value', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(200, {
+        total: 1,
+        results: [{ id: '10', properties: { appointment_id: '42' } }],
+      }),
+    );
+
+    const ids = await buildClient().searchDealIds('appointment_id', '42');
+
+    expect(ids).toEqual(['10']);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://api.hubapi.com/crm/objects/2026-09/0-3/search');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual({
+      filterGroups: [
+        {
+          filters: [
+            { propertyName: 'appointment_id', operator: 'EQ', value: '42' },
+          ],
+        },
+      ],
+      properties: ['appointment_id'],
+      sorts: [],
+      limit: 10,
+    });
+  });
+
+  it('updates only the given deal properties', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(200, { id: '10', properties: { patient_rating: '4' } }),
+    );
+
+    await buildClient().updateDeal('10', { patient_rating: '4' });
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://api.hubapi.com/crm/objects/2026-09/0-3/10');
+    expect(init.method).toBe('PATCH');
+    expect(JSON.parse(init.body)).toEqual({
+      properties: { patient_rating: '4' },
+    });
+  });
+
+  it('retries an update when HubSpot has a server error', async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(502, { message: 'bad gateway' }))
+      .mockResolvedValueOnce(jsonResponse(200, { id: '10', properties: {} }));
+
+    await buildClient().updateDeal('10', { patient_rating: '4' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
