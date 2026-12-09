@@ -29,10 +29,6 @@ const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
 
 describe('GetAppointmentFeedbackUseCase', () => {
   let useCase: GetAppointmentFeedbackUseCase; // Type updated
-  let appointmentRepository: AppointmentRepository;
-  let loggingService: LoggingService;
-  let queueClient: QueueClient;
-  let generativeAI: GenAIApi;
 
   beforeEach(async () => {
     // Reset mocks before each test
@@ -63,12 +59,6 @@ describe('GetAppointmentFeedbackUseCase', () => {
     useCase = module.get<GetAppointmentFeedbackUseCase>(
       GetAppointmentFeedbackUseCase,
     ); // Get the target use case
-    appointmentRepository = module.get<AppointmentRepository>(
-      AppointmentRepository,
-    );
-    loggingService = module.get<LoggingService>(LoggingService);
-    queueClient = module.get<QueueClient>(QueueClient);
-    generativeAI = module.get<GenAIApi>(GenAIApi);
   });
 
   it('should be defined', () => {

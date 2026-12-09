@@ -2,7 +2,6 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { MessageWorkerController } from './message-worker.controller';
 import { MessageWorkerService } from './message-worker.service';
 import { MessageDataDto, ReceivedMessageDto } from '@app/shared/dtos';
-import { InternalContextOptions } from '@app/shared/enums'; // Although not directly used in assertions, good to have for context
 
 // Create a mock implementation for the MessageWorkerService
 const mockMessageWorkerService = {
@@ -12,7 +11,6 @@ const mockMessageWorkerService = {
 
 describe('MessageWorkerController', () => {
   let controller: MessageWorkerController;
-  let service: MessageWorkerService; // Variable to hold the mocked service instance
 
   beforeEach(async () => {
     // Reset mocks before each test to ensure isolation
@@ -30,9 +28,6 @@ describe('MessageWorkerController', () => {
     }).compile();
 
     controller = module.get<MessageWorkerController>(MessageWorkerController);
-    // Get the instance of the mocked service for verification if needed,
-    // though direct interaction is usually via the mock object itself.
-    service = module.get<MessageWorkerService>(MessageWorkerService);
   });
 
   it('should be defined', () => {

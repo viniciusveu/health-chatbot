@@ -4,7 +4,7 @@ import { AppointmentRepository } from '../../infrastructure/repositories/appoint
 import { FeedbackRepository } from '../../infrastructure/repositories/feedback.repository';
 import { LoggingService } from '@app/logging';
 import { QueueClient } from '@app/queue';
-import { LogDto, MessageDataDto, ReceivedMessageDto } from '@app/shared/dtos';
+import { LogDto, ReceivedMessageDto } from '@app/shared/dtos';
 import { ContextOptions, InternalContextOptions } from '@app/shared/enums';
 import { FeedbackType } from '@app/shared/enums/feedback-type.enum';
 import { Feedback } from '@prisma/client';

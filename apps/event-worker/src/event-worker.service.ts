@@ -27,7 +27,7 @@ export class EventWorkerService {
       });
       await this.queueClient.emit(event, { eventId, ...data });
     } catch (error) {
-      throw new Error('Error while emitting event');
+      throw new Error(`Error while emitting event: ${error}`);
     }
   }
 }

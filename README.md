@@ -1,6 +1,6 @@
 ![Node.js](https://img.shields.io/badge/Node.js-22.x-green)
 ![NestJS](https://img.shields.io/badge/NestJS-Framework-red)
-![Status](https://img.shields.io/badge/build-passing-green)
+[![CI](https://github.com/viniciusveu/health-chatbot/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/viniciusveu/health-chatbot/actions/workflows/ci.yml)
 
 # 🏥 Health Chatbot
 
