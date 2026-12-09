@@ -5,10 +5,10 @@ directions, and `event-worker` owns all HubSpot I/O.
 
 ```mermaid
 flowchart LR
-    subgraph HubSpot
+    subgraph HSG[HubSpot]
         D[Deal in the appointments pipeline]
     end
-    subgraph event-worker
+    subgraph EWG[event-worker]
         W[POST /integrations/hubspot/webhook]
         S[feedback-received consumer]
     end
