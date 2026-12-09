@@ -90,11 +90,12 @@ describe('MessageWorkerController', () => {
   // Tests for receiveMessage (POST /webhook)
   // ==========================================================================
   describe('receiveMessage (POST /webhook)', () => {
-    it('should call messageWorkerService.receiveMessage with From and Body from the DTO', async () => {
+    it('should call messageWorkerService.receiveMessage with From, Body and MessageSid from the DTO', async () => {
       // Arrange
       const testBody: ReceivedMessageDto = {
         From: 'whatsapp:+9998887777',
         Body: 'Hello from webhook',
+        MessageSid: 'SM00000000000000000000000000000001',
         // Add other potential fields from ReceivedMessageDto if they exist,
         // even if not used by this specific controller method, for completeness.
         eventId: 458,
@@ -108,6 +109,7 @@ describe('MessageWorkerController', () => {
       expect(mockMessageWorkerService.receiveMessage).toHaveBeenCalledWith(
         testBody.From,
         testBody.Body,
+        testBody.MessageSid,
       );
     });
 
@@ -134,6 +136,7 @@ describe('MessageWorkerController', () => {
       expect(mockMessageWorkerService.receiveMessage).toHaveBeenCalledWith(
         testBody.From,
         testBody.Body,
+        undefined,
       );
     });
   });
