@@ -16,6 +16,21 @@ services:
     networks:
       - chatbot_net
 
+  postgres:
+    container_name: postgres
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=health_chatbot
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - chatbot_net
+
   chatbot-core:
     container_name: chatbot-core
     build:
@@ -61,6 +76,9 @@ services:
       - .:/usr/src/app
     depends_on:
       - rabbitmq
+
+volumes:
+  postgres_data:
 
 networks:
   chatbot_net:

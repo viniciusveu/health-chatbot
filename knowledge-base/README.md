@@ -1,0 +1,22 @@
+# Knowledge base
+
+Content the patient assistant uses to answer questions over WhatsApp (RAG).
+
+> **All content is fictitious.** "Clínica Exemplo" does not exist. The documents only cover
+> administrative topics and preparation instructions published by the clinic. The assistant
+> never diagnoses or prescribes; anything clinical is handed off to the team.
+
+## Format
+
+- One Markdown file per topic, in Portuguese (the language patients write in).
+- The `# Title` names the document. Each `## Section` becomes one retrievable chunk, so a
+  section must make sense on its own: repeat the subject instead of writing "como dito acima".
+- Keep sections short (one question a patient would ask, answered completely).
+
+## Evaluation set
+
+`eval/questions.json` lists realistic patient questions with the section that answers them
+(`expected`) or `null` when the assistant must hand off to a human (clinical questions,
+emergencies, topics the clinic did not document). It is used to measure retrieval quality
+(hit rate and MRR) and the handoff decision whenever the chunking, embedding model or
+threshold changes.
