@@ -36,10 +36,6 @@ jest.spyOn(console, 'error').mockImplementation(() => {});
 
 describe('MessageWorkerService', () => {
   let service: MessageWorkerService;
-  let loggingService: LoggingService;
-  let queueClient: QueueClient;
-  let twilioService: TwilioService;
-  let configService: ConfigService;
 
   beforeEach(async () => {
     // Reset mocks before each test
@@ -56,10 +52,6 @@ describe('MessageWorkerService', () => {
     }).compile();
 
     service = module.get<MessageWorkerService>(MessageWorkerService);
-    loggingService = module.get<LoggingService>(LoggingService);
-    queueClient = module.get<QueueClient>(QueueClient);
-    twilioService = module.get<TwilioService>(TwilioService);
-    configService = module.get<ConfigService>(ConfigService);
   });
 
   it('should be defined', () => {
