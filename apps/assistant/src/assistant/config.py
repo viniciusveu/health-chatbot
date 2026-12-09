@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     knowledge_base_dir: Path = Field(
         default=REPO_ROOT / "knowledge-base", alias="KNOWLEDGE_BASE_DIR"
     )
+    rabbitmq_url: str = Field(default="amqp://guest:guest@localhost:5672", alias="RABBITMQ_URL")
     chat_model: str = Field(default="gemini-3.5-flash-lite", alias="CHAT_MODEL")
     retrieval_top_k: int = Field(default=4, alias="RETRIEVAL_TOP_K")
     handoff_score_threshold: float = Field(

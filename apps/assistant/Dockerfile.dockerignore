@@ -1,0 +1,8 @@
+# Used by BuildKit for apps/assistant/Dockerfile (the context is the repo root).
+*
+!apps/assistant/pyproject.toml
+!apps/assistant/uv.lock
+!apps/assistant/README.md
+!apps/assistant/src/
+!knowledge-base/
+**/__pycache__

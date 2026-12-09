@@ -1,5 +1,10 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { MessageReceivedUseCase } from './message-received.use-case';
+import {
+  CONFIRMATION_FOLLOW_UP,
+  isFreeText,
+  MessageReceivedUseCase,
+} from './message-received.use-case';
+import { AssistantGateway } from '../../infrastructure/providers/assistant.gateway';
 import { AppointmentRepository } from '../../infrastructure/repositories/appointment.repository';
 import { FeedbackRepository } from '../../infrastructure/repositories/feedback.repository';
 import { LoggingService } from '@app/logging';
@@ -11,6 +16,7 @@ import { Feedback } from '@prisma/client';
 
 // Mock dependencies
 const mockAppointmentRepository = {
+  getAppointmentById: jest.fn(),
   confirmAppointmentById: jest.fn(),
   cancelAppointmentById: jest.fn(),
 };
@@ -27,6 +33,10 @@ const mockLoggingService = {
 
 const mockQueueClient = {
   emit: jest.fn(),
+};
+
+const mockAssistantGateway = {
+  ask: jest.fn(),
 };
 
 // Spy on console.log
@@ -78,6 +88,10 @@ describe('MessageReceivedUseCase', () => {
         {
           provide: QueueClient,
           useValue: mockQueueClient,
+        },
+        {
+          provide: AssistantGateway,
+          useValue: mockAssistantGateway,
         },
       ],
     }).compile();
@@ -331,33 +345,191 @@ describe('MessageReceivedUseCase', () => {
       expect(queueClient.emit).not.toHaveBeenCalled();
     });
 
-    it('should log error if context type is invalid/unhandled', async () => {
-      // Arrange
-      const invalidContextLog = {
-        ...baseLastLog,
-        contextType: 'INVALID_CONTEXT' as any, // Force an invalid type
+    // --- Free text goes to the AI assistant ---
+    describe('when the message is not a reply to a pending question', () => {
+      const expectHandedToAssistant = (
+        messageData: ReceivedMessageDto,
+        followUp: string | undefined,
+        appointmentId: number | undefined,
+      ) => {
+        expect(loggingService.messageProcessed).toHaveBeenCalledWith({
+          id: messageData.eventId,
+          contextType: ContextOptions.FAQ,
+          appointmentId,
+        });
+        expect(mockAssistantGateway.ask).toHaveBeenCalledTimes(1);
+        expect(mockAssistantGateway.ask).toHaveBeenCalledWith({
+          eventId: messageData.eventId,
+          contact: '+55' + contactNumber,
+          question: messageData.Body,
+          followUp,
+        });
+        expect(queueClient.emit).not.toHaveBeenCalled();
+        expect(loggingService.eventProcessed).not.toHaveBeenCalled();
       };
-      mockLoggingService.getLastLogByContactInfo.mockResolvedValueOnce(
-        invalidContextLog as LogDto,
-      );
 
-      // Act
-      await useCase.execute(receivedMessageData);
+      it('hands the question to the assistant when the contact has no history', async () => {
+        const messageData = {
+          ...receivedMessageData,
+          Body: 'Precisa de jejum para exame de sangue?',
+        };
+        mockLoggingService.getLastLogByContactInfo.mockResolvedValueOnce(
+          undefined,
+        );
 
-      // Assert
-      expect(loggingService.getLastLogByContactInfo).toHaveBeenCalledWith(
-        contactNumber,
-      );
-      expect(consoleLogSpy).toHaveBeenCalledWith(expect.any(Error)); // The specific error thrown
-      expect(loggingService.eventProcessed).toHaveBeenCalledTimes(1);
-      expect(loggingService.eventProcessed).toHaveBeenCalledWith({
-        id: receivedMessageData.eventId,
-        msgError: expect.stringContaining('Invalid context type'),
+        await useCase.execute(messageData);
+
+        expectHandedToAssistant(messageData, undefined, undefined);
       });
-      expect(queueClient.emit).not.toHaveBeenCalled();
+
+      it('hands the question to the assistant after an appointment notification', async () => {
+        const messageData = { ...receivedMessageData, Body: 'Onde fica?' };
+        mockLoggingService.getLastLogByContactInfo.mockResolvedValueOnce(
+          baseLastLog,
+        );
+
+        await useCase.execute(messageData);
+
+        expectHandedToAssistant(messageData, undefined, 123);
+      });
+
+      it('hands the question to the assistant for an unknown context', async () => {
+        const messageData = { ...receivedMessageData, Body: 'Oi, tudo bem?' };
+        mockLoggingService.getLastLogByContactInfo.mockResolvedValueOnce({
+          ...baseLastLog,
+          contextType: 'INVALID_CONTEXT' as any,
+        } as LogDto);
+
+        await useCase.execute(messageData);
+
+        expectHandedToAssistant(messageData, undefined, 123);
+      });
+
+      it('reminds the patient to confirm when a question arrives during a pending confirmation', async () => {
+        const messageData = {
+          ...receivedMessageData,
+          Body: 'Posso levar acompanhante?',
+        };
+        mockLoggingService.getLastLogByContactInfo.mockResolvedValueOnce({
+          ...baseLastLog,
+          contextType: ContextOptions.CONFIRM_APPOINTMENT,
+        });
+        mockAppointmentRepository.getAppointmentById.mockResolvedValueOnce({
+          id: 123,
+          status: 'PENDING',
+        });
+
+        await useCase.execute(messageData);
+
+        expect(appointmentRepository.getAppointmentById).toHaveBeenCalledWith(
+          '123',
+        );
+        expect(
+          appointmentRepository.confirmAppointmentById,
+        ).not.toHaveBeenCalled();
+        expect(
+          appointmentRepository.cancelAppointmentById,
+        ).not.toHaveBeenCalled();
+        expectHandedToAssistant(messageData, CONFIRMATION_FOLLOW_UP, 123);
+      });
+
+      it('does not remind the patient once the appointment is confirmed', async () => {
+        const messageData = {
+          ...receivedMessageData,
+          Body: 'Posso levar acompanhante?',
+        };
+        mockLoggingService.getLastLogByContactInfo.mockResolvedValueOnce({
+          ...baseLastLog,
+          contextType: ContextOptions.CONFIRM_APPOINTMENT,
+        });
+        mockAppointmentRepository.getAppointmentById.mockResolvedValueOnce({
+          id: 123,
+          status: 'CONFIRMED',
+        });
+
+        await useCase.execute(messageData);
+
+        expectHandedToAssistant(messageData, undefined, 123);
+      });
+
+      it('still answers when the appointment lookup for the reminder fails', async () => {
+        const messageData = {
+          ...receivedMessageData,
+          Body: 'Posso levar acompanhante?',
+        };
+        mockLoggingService.getLastLogByContactInfo.mockResolvedValueOnce({
+          ...baseLastLog,
+          contextType: ContextOptions.CONFIRM_APPOINTMENT,
+        });
+        mockAppointmentRepository.getAppointmentById.mockRejectedValueOnce(
+          new Error('db down'),
+        );
+
+        await useCase.execute(messageData);
+
+        expectHandedToAssistant(messageData, undefined, 123);
+      });
+
+      it('hands a question to the assistant instead of treating it as a rating', async () => {
+        const messageData = {
+          ...receivedMessageData,
+          Body: 'Como vejo o resultado do exame?',
+        };
+        mockLoggingService.getLastLogByContactInfo.mockResolvedValueOnce({
+          ...baseLastLog,
+          contextType: ContextOptions.COLLECT_FEEDBACK,
+        });
+
+        await useCase.execute(messageData);
+
+        expect(feedbackRepository.create).not.toHaveBeenCalled();
+        expectHandedToAssistant(messageData, undefined, 123);
+      });
+
+      it('logs the error when the assistant queue is unavailable', async () => {
+        const error = new Error('broker down');
+        mockLoggingService.getLastLogByContactInfo.mockResolvedValueOnce(
+          undefined,
+        );
+        mockAssistantGateway.ask.mockRejectedValueOnce(error);
+
+        await useCase.execute({ ...receivedMessageData, Body: 'Oi?' });
+
+        expect(loggingService.eventProcessed).toHaveBeenCalledWith({
+          id: receivedMessageData.eventId,
+          msgError: `${error}`,
+        });
+      });
+    });
+
+    it('accepts a confirmation surrounded by spaces', async () => {
+      mockLoggingService.getLastLogByContactInfo.mockResolvedValueOnce({
+        ...baseLastLog,
+        contextType: ContextOptions.CONFIRM_APPOINTMENT,
+      });
+
+      await useCase.execute({ ...receivedMessageData, Body: '  Sim ' });
+
+      expect(appointmentRepository.confirmAppointmentById).toHaveBeenCalledWith(
+        123,
+      );
+      expect(mockAssistantGateway.ask).not.toHaveBeenCalled();
     });
 
     // Add more specific error tests for repository failures, queue emit failures etc. if needed,
     // following the pattern in the other spec files.
+  });
+});
+
+describe('isFreeText', () => {
+  it.each([
+    ['Posso levar acompanhante?', true],
+    ['qual o endereço da clínica', true],
+    ['remarcar?', true],
+    ['talvez', false],
+    ['  ok  ', false],
+    ['nota 4', false],
+  ])('%p -> %p', (text, expected) => {
+    expect(isFreeText(text)).toBe(expected);
   });
 });

@@ -1,12 +1,37 @@
 import { Injectable } from '@nestjs/common';
 import { QueueClient } from '@app/queue';
 import { LoggingService } from '@app/logging';
-import { ContextOptions, InternalContextOptions } from '@app/shared/enums';
+import {
+  AppointmentStatus,
+  ContextOptions,
+  InternalContextOptions,
+} from '@app/shared/enums';
 import { LogDto, MessageDataDto, ReceivedMessageDto } from '@app/shared/dtos';
 import { FeedbackRepository } from '../../infrastructure/repositories/feedback.repository';
 import { FeedbackType } from '@app/shared/enums/feedback-type.enum';
 import { Feedback } from '@prisma/client';
 import { AppointmentRepository } from '../../infrastructure/repositories/appointment.repository';
+import { AssistantGateway } from '../../infrastructure/providers/assistant.gateway';
+
+export const CONFIRMATION_FOLLOW_UP =
+  'Para confirmar sua consulta, responda sim ou não.';
+
+/**
+ * What to do with an inbound message: answer it here, because it is the reply
+ * to something the bot asked, or hand it to the AI assistant.
+ */
+type Decision =
+  | { kind: 'reply'; contextType: ContextOptions; message: string }
+  | { kind: 'assistant'; followUp?: string };
+
+/**
+ * A question or a sentence, as opposed to a one-word answer such as "talvez".
+ * One-word answers to a pending question keep the old validation reply.
+ */
+export function isFreeText(text: string): boolean {
+  const trimmed = text.trim();
+  return trimmed.includes('?') || trimmed.split(/\s+/).length >= 3;
+}
 
 @Injectable()
 export class MessageReceivedUseCase {
@@ -15,6 +40,7 @@ export class MessageReceivedUseCase {
     private readonly feedbackRepository: FeedbackRepository,
     private readonly loggingService: LoggingService,
     private readonly queueClient: QueueClient,
+    private readonly assistantGateway: AssistantGateway,
   ) {}
 
   async execute(data: ReceivedMessageDto): Promise<void> {
@@ -25,36 +51,34 @@ export class MessageReceivedUseCase {
       const lastAction =
         await this.loggingService.getLastLogByContactInfo(contactNumber);
 
-      let contextType: ContextOptions;
-      let responseMsg: string;
-      switch (lastAction.contextType) {
-        case ContextOptions.COLLECT_FEEDBACK:
-          contextType = ContextOptions.COLLECT_FEEDBACK;
-          responseMsg = await this.collectFeedbackResponse(lastAction, data);
-          break;
-        case ContextOptions.APPOINTMENT_CREATED:
-          contextType = ContextOptions.APPOINTMENT_CREATED;
-          break;
-        case ContextOptions.CONFIRM_APPOINTMENT:
-          contextType = ContextOptions.CONFIRM_APPOINTMENT;
-          responseMsg = await this.confirmAppointmentResponse(lastAction, data);
-          break;
-        default:
-          throw new Error('Invalid context type');
-      }
+      const decision = await this.decide(lastAction, data);
 
-      if (responseMsg) {
+      if (decision.kind === 'assistant') {
         await this.loggingService.messageProcessed({
           id: data.eventId,
-          contextType,
-          appointmentId: lastAction.appointmentId,
+          contextType: ContextOptions.FAQ,
+          appointmentId: lastAction?.appointmentId,
         });
 
-        await this.queueClient.emit(
-          InternalContextOptions.SEND_MESSAGE,
-          new MessageDataDto(responseMsg, contactNumber, data.eventId),
-        );
+        await this.assistantGateway.ask({
+          eventId: data.eventId,
+          contact: '+55' + contactNumber,
+          question: data.Body,
+          followUp: decision.followUp,
+        });
+        return;
       }
+
+      await this.loggingService.messageProcessed({
+        id: data.eventId,
+        contextType: decision.contextType,
+        appointmentId: lastAction.appointmentId,
+      });
+
+      await this.queueClient.emit(
+        InternalContextOptions.SEND_MESSAGE,
+        new MessageDataDto(decision.message, contactNumber, data.eventId),
+      );
     } catch (error) {
       console.log(error);
       await this.loggingService.eventProcessed({
@@ -64,11 +88,72 @@ export class MessageReceivedUseCase {
     }
   }
 
+  /**
+   * Replies to a pending question (confirmation or rating) stay in this
+   * service, which owns the conversation state. Everything else, including
+   * questions asked while a confirmation is pending, goes to the assistant.
+   */
+  async decide(
+    lastAction: LogDto | undefined,
+    data: ReceivedMessageDto,
+  ): Promise<Decision> {
+    const answer = data.Body.trim().toLowerCase();
+
+    switch (lastAction?.contextType) {
+      case ContextOptions.CONFIRM_APPOINTMENT:
+        if (
+          this.confirmAppointmentResponseValidator(answer) ||
+          !isFreeText(data.Body)
+        ) {
+          return {
+            kind: 'reply',
+            contextType: ContextOptions.CONFIRM_APPOINTMENT,
+            message: await this.confirmAppointmentResponse(lastAction, data),
+          };
+        }
+        return {
+          kind: 'assistant',
+          followUp: (await this.isAwaitingConfirmation(lastAction))
+            ? CONFIRMATION_FOLLOW_UP
+            : undefined,
+        };
+
+      case ContextOptions.COLLECT_FEEDBACK:
+        if (
+          this.collectFeedbackResponseValidator(answer) ||
+          !isFreeText(data.Body)
+        ) {
+          return {
+            kind: 'reply',
+            contextType: ContextOptions.COLLECT_FEEDBACK,
+            message: await this.collectFeedbackResponse(lastAction, data),
+          };
+        }
+        return { kind: 'assistant' };
+
+      default:
+        return { kind: 'assistant' };
+    }
+  }
+
+  private async isAwaitingConfirmation(lastAction: LogDto): Promise<boolean> {
+    try {
+      const appointment = await this.appointmentRepository.getAppointmentById(
+        `${lastAction.appointmentId}`,
+      );
+      return appointment?.status === AppointmentStatus.PENDING;
+    } catch (error) {
+      // The reminder is a nicety: never fail the answer because of it.
+      console.log(error);
+      return false;
+    }
+  }
+
   async collectFeedbackResponse(
     lastContext: LogDto,
     data: ReceivedMessageDto,
   ): Promise<string> {
-    const userRating = data.Body;
+    const userRating = data.Body.trim();
 
     const isValid = this.collectFeedbackResponseValidator(userRating);
     if (!isValid) {
@@ -88,7 +173,7 @@ export class MessageReceivedUseCase {
     lastContext: LogDto,
     data: ReceivedMessageDto,
   ): Promise<string> {
-    const userResponse = data.Body.toLowerCase();
+    const userResponse = data.Body.trim().toLowerCase();
 
     const isValid = this.confirmAppointmentResponseValidator(userResponse);
     if (!isValid) {

@@ -5,8 +5,52 @@ Python service that answers patients' questions about the clinic with **RAG**
 **pgvector** for semantic search and Gemini embeddings.
 
 A **LangGraph** workflow decides, for each message, whether to answer (citing the section
-it used), hand off to the clinic team, or send emergency instructions. The WhatsApp
-integration comes next.
+it used), hand off to the clinic team, or send emergency instructions. A RabbitMQ worker
+puts it on WhatsApp: patients' free-text messages reach it through `chatbot-core`.
+
+## On WhatsApp
+
+```mermaid
+sequenceDiagram
+    participant P as Patient
+    participant MW as message-worker (Nest)
+    participant CC as chatbot-core (Nest)
+    participant AW as assistant-worker (Python)
+    P->>MW: WhatsApp message (Twilio webhook)
+    MW->>CC: message-received
+    alt reply to a pending question (sim/não, rating 0-5)
+        CC->>MW: send-message (handled as before)
+    else free text
+        CC->>AW: assistant-question on assistant_queue
+        AW->>AW: LangGraph agent (RAG on pgvector, Gemini)
+        AW->>MW: send-message on message_worker_queue
+    end
+    MW->>P: reply via Twilio
+```
+
+- **chatbot-core keeps the conversation state.** It still handles replies to what the bot
+  asked (appointment confirmation, rating). Anything else, including a question asked while
+  a confirmation is pending, goes to the assistant. In that case chatbot-core sends a
+  `followUp` ("Para confirmar sua consulta, responda sim ou não.") that the assistant appends
+  to its answer, so the assistant itself stays stateless.
+- **One contract, two languages.** Nest's RabbitMQ transport sends `{"pattern", "data"}`
+  JSON straight to a queue. [`worker/contract.py`](src/assistant/worker/contract.py)
+  mirrors the TypeScript DTOs and the queue arguments of `generateQueueOptions`, and an
+  integration test runs the worker against a real broker.
+- **At-least-once, without double answers.** A question is acknowledged only after the
+  broker confirms the reply (publisher confirms). The `assistant_interactions` table, keyed
+  by the inbound message id, skips redeliveries. A crash between publishing and recording
+  can still repeat an answer, which is better than leaving the patient without one.
+- **Failures end with a human.** If Gemini or the database fails, the patient gets the
+  handoff message (reason `assistant_error`) instead of silence. A message that cannot be
+  parsed, or that fails twice, is dead-lettered to `assistant_queue.dlq` instead of
+  blocking the queue.
+- **Handoffs are a queue for the team.** Rows with route `handoff` list the questions to
+  answer, with the reason. The table keeps no phone number: it joins `message_log` on
+  `event_id`, so personal data stays in one place. Questions may contain health data, so
+  restrict access to this table and define a retention period before going live.
+- **One question at a time per worker** (`prefetch=1`), with the synchronous graph in a
+  thread so RabbitMQ heartbeats keep flowing. Scale out with more replicas.
 
 ## Agent workflow
 
@@ -57,10 +101,14 @@ uv run assistant-ingest                # embed knowledge-base/ (needs GOOGLE_API
 uv run assistant-eval                  # retrieval metrics on knowledge-base/eval
 uv run assistant-eval --agent          # plus routing accuracy of the full agent
 uv run assistant-ask "precisa de jejum para exame de colesterol?"
+uv run assistant-worker                # answer WhatsApp questions from RabbitMQ
 ```
 
+With Docker, the `assistant-worker` service in `docker-compose.yml` runs the worker. Load the
+knowledge base once with `docker compose run --rm assistant-worker assistant-ingest`.
+
 Configuration comes from the repository `.env`: `GOOGLE_API_KEY`, `ASSISTANT_DATABASE_URL`,
-`EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS`, `CHAT_MODEL`, `RETRIEVAL_TOP_K` and
+`RABBITMQ_URL`, `EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS`, `CHAT_MODEL`, `RETRIEVAL_TOP_K` and
 `HANDOFF_SCORE_THRESHOLD`. Set `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` to trace each
 graph run in LangSmith. After changing `EMBEDDING_DIMENSIONS`, run
 `uv run assistant-ingest --rebuild`.
@@ -80,9 +128,10 @@ graph run in LangSmith. After changing `EMBEDDING_DIMENSIONS`, run
 
 ```bash
 uv run pytest                                              # unit tests
-TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres uv run pytest
+TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres \
+TEST_RABBITMQ_URL=amqp://guest:guest@localhost:5672 uv run pytest
 ```
 
-Tests use a deterministic fake embedder, so they never call the Gemini API. With
-`TEST_DATABASE_URL` set, the pgvector integration tests also run (CI runs them against a
-`pgvector/pgvector` service container).
+Tests use a deterministic fake embedder and a fake agent, so they never call the Gemini API.
+With `TEST_DATABASE_URL` and `TEST_RABBITMQ_URL` set, the pgvector and RabbitMQ integration
+tests also run. CI runs them against service containers and also builds the worker image.

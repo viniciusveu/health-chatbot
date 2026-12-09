@@ -43,6 +43,8 @@ class HandoffReason(StrEnum):
     REQUESTED = "requested_by_patient"
     LOW_CONFIDENCE = "low_retrieval_score"
     NOT_GROUNDED = "answer_not_grounded"
+    ASSISTANT_ERROR = "assistant_error"
+    """Set by the worker when the graph fails (model or database unavailable)."""
 
 
 class AssistantState(TypedDict, total=False):

@@ -77,6 +77,24 @@ services:
     depends_on:
       - rabbitmq
 
+  assistant-worker:
+    container_name: assistant-worker
+    build:
+      context: .
+      dockerfile: ./apps/assistant/Dockerfile
+    restart: unless-stopped # retries until RabbitMQ and PostgreSQL accept connections
+    environment:
+      - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672
+      - ASSISTANT_DATABASE_URL=postgresql://postgres:postgres@postgres:5432/health_chatbot
+      - GOOGLE_API_KEY=${GOOGLE_API_KEY:-}
+      - CHAT_MODEL=${CHAT_MODEL:-gemini-3.5-flash-lite}
+      - HANDOFF_SCORE_THRESHOLD=${HANDOFF_SCORE_THRESHOLD:-0.6}
+    networks:
+      - chatbot_net
+    depends_on:
+      - rabbitmq
+      - postgres
+
 volumes:
   postgres_data:
 
