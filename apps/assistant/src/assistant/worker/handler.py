@@ -9,6 +9,10 @@ is what makes the worker safe to run with at-least-once delivery:
 3. publish the reply, and let a failure propagate so the broker redelivers;
 4. record the interaction. A crash between 3 and 4 can repeat an answer,
    which is better than leaving the patient without one.
+
+`handle_unanswered` follows the same steps for a question that was
+dead-lettered before it got an answer (it waited past the queue TTL or failed
+twice), with a fixed reply instead of the agent.
 """
 
 import asyncio
@@ -18,7 +22,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from assistant.agent.graph import HANDOFF_MESSAGE, HandoffReason, Route
+from assistant.agent.graph import EMERGENCY_MESSAGE, HANDOFF_MESSAGE, HandoffReason, Route
+from assistant.agent.guardrails import is_emergency
 from assistant.worker.contract import AssistantQuestion, send_message_packet
 from assistant.worker.interactions import Interaction, InteractionRepository
 
@@ -52,11 +57,24 @@ class QuestionHandler:
         self._publish = publish
 
     async def handle(self, question: AssistantQuestion) -> Outcome:
+        return await self._reply(question, lambda: self._run_agent(question))
+
+    async def handle_unanswered(
+        self, question: AssistantQuestion, reason: HandoffReason
+    ) -> Outcome:
+        async def fallback() -> _Result:
+            return _fallback(question, reason)
+
+        return await self._reply(question, fallback)
+
+    async def _reply(
+        self, question: AssistantQuestion, compose: Callable[[], Awaitable[_Result]]
+    ) -> Outcome:
         if await self._already_answered(question.event_id):
             logger.info("event_id=%s already answered, skipping", question.event_id)
             return Outcome.DUPLICATE
 
-        result = await self._run_agent(question)
+        result = await compose()
         reply = _with_follow_up(result, question.follow_up)
 
         await self._publish(send_message_packet(question.contact, reply, question.event_id))
@@ -84,24 +102,17 @@ class QuestionHandler:
             # The graph is synchronous (LLM and database calls). A thread keeps
             # the event loop free for RabbitMQ heartbeats during slow answers.
             state = await asyncio.to_thread(self._answer, question.question)
+            sections = state.get("sections") or []
+            return _Result(
+                reply=state["reply"],
+                route=state["route"],
+                handoff_reason=state.get("handoff_reason"),
+                sources=list(state.get("sources") or []),
+                top_score=max((s.score for s in sections), default=None),
+            )
         except Exception:
             logger.exception("event_id=%s agent failed, handing off", question.event_id)
-            return _Result(
-                reply=HANDOFF_MESSAGE,
-                route=Route.HANDOFF,
-                handoff_reason=HandoffReason.ASSISTANT_ERROR,
-                sources=[],
-                top_score=None,
-            )
-
-        sections = state.get("sections") or []
-        return _Result(
-            reply=state["reply"],
-            route=state["route"],
-            handoff_reason=state.get("handoff_reason"),
-            sources=list(state.get("sources") or []),
-            top_score=max((s.score for s in sections), default=None),
-        )
+            return _fallback(question, HandoffReason.ASSISTANT_ERROR)
 
     async def _record(self, question: AssistantQuestion, result: _Result, reply: str) -> None:
         interaction = Interaction(
@@ -119,6 +130,14 @@ class QuestionHandler:
             # The patient already has the reply; losing the record only
             # weakens deduplication and reporting for this one message.
             logger.exception("event_id=%s could not record interaction", question.event_id)
+
+
+def _fallback(question: AssistantQuestion, reason: HandoffReason) -> _Result:
+    """The reply when the agent cannot answer. The emergency check needs no model
+    or database, so it still runs: an urgent message never gets a plain handoff."""
+    if is_emergency(question.question):
+        return _Result(EMERGENCY_MESSAGE, Route.EMERGENCY, None, [], None)
+    return _Result(HANDOFF_MESSAGE, Route.HANDOFF, reason, [], None)
 
 
 def _with_follow_up(result: _Result, follow_up: str | None) -> str:

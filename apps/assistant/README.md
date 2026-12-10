@@ -18,9 +18,9 @@ sequenceDiagram
     participant AW as assistant-worker (Python)
     P->>MW: WhatsApp message (Twilio webhook)
     MW->>CC: message-received
-    alt reply to a pending question (sim/não, rating 0-5)
+    alt answer to a pending question (sim/não, a rating)
         CC->>MW: send-message (handled as before)
-    else free text
+    else anything else
         CC->>AW: assistant-question on assistant_queue
         AW->>AW: LangGraph agent (RAG on pgvector, Gemini)
         AW->>MW: send-message on message_worker_queue
@@ -28,11 +28,13 @@ sequenceDiagram
     MW->>P: reply via Twilio
 ```
 
-- **chatbot-core keeps the conversation state.** It still handles replies to what the bot
-  asked (appointment confirmation, rating). Anything else, including a question asked while
-  a confirmation is pending, goes to the assistant. In that case chatbot-core sends a
-  `followUp` ("Para confirmar sua consulta, responda sim ou não.") that the assistant appends
-  to its answer, so the assistant itself stays stateless.
+- **chatbot-core keeps the conversation state.** It still handles answers to what the bot
+  asked: "sim" (also "Sim, estarei lá, obrigado"), a bare "não", or a number as a rating.
+  Anything else goes to the assistant, so even a one-word "desmaiei" reaches the emergency
+  guardrails. Cancelling cannot be undone by the patient, so "não vou conseguir ir" is not
+  read as a cancellation: it goes to the assistant too. When a confirmation is pending,
+  chatbot-core sends a `followUp` ("Para confirmar sua consulta, responda sim ou não.") that
+  the assistant appends to its answer, so the assistant itself stays stateless.
 - **One contract, two languages.** Nest's RabbitMQ transport sends `{"pattern", "data"}`
   JSON straight to a queue. [`worker/contract.py`](src/assistant/worker/contract.py)
   mirrors the TypeScript DTOs and the queue arguments of `generateQueueOptions`, and an
@@ -42,9 +44,16 @@ sequenceDiagram
   by the inbound message id, skips redeliveries. A crash between publishing and recording
   can still repeat an answer, which is better than leaving the patient without one.
 - **Failures end with a human.** If Gemini or the database fails, the patient gets the
-  handoff message (reason `assistant_error`) instead of silence. A message that cannot be
-  parsed, or that fails twice, is dead-lettered to `assistant_queue.dlq` instead of
-  blocking the queue.
+  handoff message (reason `assistant_error`) instead of silence. A question that fails twice,
+  or waits in the queue past the 120 s TTL because the worker is down or busy, is
+  dead-lettered to `assistant_queue.dlq`. The worker consumes that queue too and answers each
+  dead letter with the handoff message (reason `assistant_unavailable` for an expired one),
+  or with the emergency message if the guardrails match. A dead letter that cannot be
+  answered either, such as a message that is not valid JSON, is parked in
+  `assistant_queue.parked` for an operator.
+- **Survives restarts.** Queues are durable and messages persistent on both sides. The
+  database pool checks each connection before use, so a PostgreSQL restart does not leave
+  the worker with a dead connection.
 - **Handoffs are a queue for the team.** Rows with route `handoff` list the questions to
   answer, with the reason. The table keeps no phone number: it joins `message_log` on
   `event_id`, so personal data stays in one place. Questions may contain health data, so

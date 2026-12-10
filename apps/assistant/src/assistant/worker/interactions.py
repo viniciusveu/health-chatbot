@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
-import psycopg
+from psycopg_pool import ConnectionPool
 
 TABLE = "assistant_interactions"
 
@@ -38,12 +38,12 @@ class InteractionRepository(Protocol):
 
 
 class InteractionStore:
-    def __init__(self, connection: psycopg.Connection):
-        self._conn = connection
+    def __init__(self, pool: ConnectionPool):
+        self._pool = pool
 
     def ensure_schema(self) -> None:
-        with self._conn.transaction():
-            self._conn.execute(
+        with self._pool.connection() as conn, conn.transaction():
+            conn.execute(
                 f"""
                 CREATE TABLE IF NOT EXISTS {TABLE} (
                     event_id integer PRIMARY KEY,
@@ -57,32 +57,32 @@ class InteractionStore:
                 )
                 """
             )
-            self._conn.execute(
+            conn.execute(
                 f"CREATE INDEX IF NOT EXISTS {TABLE}_handoffs_idx "
                 f"ON {TABLE} (created_at) WHERE route = 'handoff'"
             )
 
     def exists(self, event_id: int) -> bool:
-        row = self._conn.execute(
-            f"SELECT 1 FROM {TABLE} WHERE event_id = %s", (event_id,)
-        ).fetchone()
+        with self._pool.connection() as conn:
+            row = conn.execute(f"SELECT 1 FROM {TABLE} WHERE event_id = %s", (event_id,)).fetchone()
         return row is not None
 
     def record(self, interaction: Interaction) -> None:
-        self._conn.execute(
-            f"""
-            INSERT INTO {TABLE}
-                (event_id, question, route, handoff_reason, sources, top_score, reply)
-            VALUES (%s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (event_id) DO NOTHING
-            """,
-            (
-                interaction.event_id,
-                interaction.question,
-                interaction.route,
-                interaction.handoff_reason,
-                list(interaction.sources),
-                interaction.top_score,
-                interaction.reply,
-            ),
-        )
+        with self._pool.connection() as conn:
+            conn.execute(
+                f"""
+                INSERT INTO {TABLE}
+                    (event_id, question, route, handoff_reason, sources, top_score, reply)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (event_id) DO NOTHING
+                """,
+                (
+                    interaction.event_id,
+                    interaction.question,
+                    interaction.route,
+                    interaction.handoff_reason,
+                    list(interaction.sources),
+                    interaction.top_score,
+                    interaction.reply,
+                ),
+            )

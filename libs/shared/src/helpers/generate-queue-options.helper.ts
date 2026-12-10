@@ -5,6 +5,9 @@ export function generateQueueOptions(
   return {
     urls: [process.env.RABBITMQ_URL || 'amqp://localhost:5672'],
     queue: queueName,
+    // Messages are written to disk, so a broker restart does not lose them
+    // (the queues are durable too).
+    persistent: true,
     queueOptions: {
       durable: true,
       arguments: {

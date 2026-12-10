@@ -45,6 +45,8 @@ class HandoffReason(StrEnum):
     NOT_GROUNDED = "answer_not_grounded"
     ASSISTANT_ERROR = "assistant_error"
     """Set by the worker when the graph fails (model or database unavailable)."""
+    ASSISTANT_UNAVAILABLE = "assistant_unavailable"
+    """Set by the worker when a question waited in the queue past its TTL."""
 
 
 class AssistantState(TypedDict, total=False):

@@ -1,8 +1,9 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import {
   CONFIRMATION_FOLLOW_UP,
-  isFreeText,
+  looksLikeRating,
   MessageReceivedUseCase,
+  parseConfirmation,
 } from './message-received.use-case';
 import { AssistantGateway } from '../../infrastructure/providers/assistant.gateway';
 import { AppointmentRepository } from '../../infrastructure/repositories/appointment.repository';
@@ -160,9 +161,9 @@ describe('MessageReceivedUseCase', () => {
         expect(loggingService.eventProcessed).not.toHaveBeenCalled(); // No error logging
       });
 
-      it('should handle invalid feedback ("abc"), log, and emit validation error message', async () => {
+      it('should handle an out-of-range rating ("7"), log, and emit validation error message', async () => {
         // Arrange
-        const invalidRating = 'abc';
+        const invalidRating = '7';
         const messageData = { ...receivedMessageData, Body: invalidRating };
         mockLoggingService.getLastLogByContactInfo.mockResolvedValueOnce(
           lastLogFeedback,
@@ -279,39 +280,76 @@ describe('MessageReceivedUseCase', () => {
         expect(loggingService.eventProcessed).not.toHaveBeenCalled();
       });
 
-      it('should handle invalid confirmation ("talvez"), log, and emit validation error message', async () => {
-        // Arrange
-        const invalidResponse = 'talvez';
-        const messageData = { ...receivedMessageData, Body: invalidResponse };
+      it('should hand an unclear answer ("talvez") to the assistant with the reminder', async () => {
+        const messageData = { ...receivedMessageData, Body: 'talvez' };
         mockLoggingService.getLastLogByContactInfo.mockResolvedValueOnce(
           lastLogConfirm,
         );
-        mockLoggingService.messageProcessed.mockResolvedValueOnce(undefined);
+        mockAppointmentRepository.getAppointmentById.mockResolvedValueOnce({
+          id: 123,
+          status: 'PENDING',
+        });
 
-        // Act
         await useCase.execute(messageData);
 
-        // Assert
-        expect(loggingService.getLastLogByContactInfo).toHaveBeenCalledWith(
-          contactNumber,
-        );
         expect(
           appointmentRepository.confirmAppointmentById,
         ).not.toHaveBeenCalled();
         expect(
           appointmentRepository.cancelAppointmentById,
         ).not.toHaveBeenCalled();
-        expect(loggingService.messageProcessed).toHaveBeenCalledTimes(1);
-        expect(queueClient.emit).toHaveBeenCalledTimes(1);
-        expect(queueClient.emit).toHaveBeenCalledWith(
-          InternalContextOptions.SEND_MESSAGE,
+        expect(queueClient.emit).not.toHaveBeenCalled();
+        expect(mockAssistantGateway.ask).toHaveBeenCalledWith({
+          eventId: messageData.eventId,
+          contact: '+55' + contactNumber,
+          question: 'talvez',
+          followUp: CONFIRMATION_FOLLOW_UP,
+        });
+      });
+
+      it.each(['Sim, estarei lá!', 'sim obrigada', 'Confirmo'])(
+        'confirms a polite confirmation (%p)',
+        async (body) => {
+          mockLoggingService.getLastLogByContactInfo.mockResolvedValueOnce(
+            lastLogConfirm,
+          );
+
+          await useCase.execute({ ...receivedMessageData, Body: body });
+
+          expect(
+            appointmentRepository.confirmAppointmentById,
+          ).toHaveBeenCalledWith(123);
+          expect(mockAssistantGateway.ask).not.toHaveBeenCalled();
+        },
+      );
+
+      it.each([
+        'Não vou conseguir ir',
+        'sim, estou com dor no peito',
+        'socorro',
+      ])('never cancels or confirms on %p', async (body) => {
+        mockLoggingService.getLastLogByContactInfo.mockResolvedValueOnce(
+          lastLogConfirm,
+        );
+        mockAppointmentRepository.getAppointmentById.mockResolvedValueOnce({
+          id: 123,
+          status: 'PENDING',
+        });
+
+        await useCase.execute({ ...receivedMessageData, Body: body });
+
+        expect(
+          appointmentRepository.confirmAppointmentById,
+        ).not.toHaveBeenCalled();
+        expect(
+          appointmentRepository.cancelAppointmentById,
+        ).not.toHaveBeenCalled();
+        expect(mockAssistantGateway.ask).toHaveBeenCalledWith(
           expect.objectContaining({
-            message:
-              'Por favor, responda apenas com sim ou não. \nEm caso de dúvidas, entre em contato no 0500.',
-            contact: '+55' + contactNumber,
+            question: body,
+            followUp: CONFIRMATION_FOLLOW_UP,
           }),
         );
-        expect(loggingService.eventProcessed).not.toHaveBeenCalled();
       });
     });
 
@@ -486,6 +524,19 @@ describe('MessageReceivedUseCase', () => {
         expectHandedToAssistant(messageData, undefined, 123);
       });
 
+      it('hands a short message to the assistant while a rating is pending', async () => {
+        const messageData = { ...receivedMessageData, Body: 'desmaiei' };
+        mockLoggingService.getLastLogByContactInfo.mockResolvedValueOnce({
+          ...baseLastLog,
+          contextType: ContextOptions.COLLECT_FEEDBACK,
+        });
+
+        await useCase.execute(messageData);
+
+        expect(feedbackRepository.create).not.toHaveBeenCalled();
+        expectHandedToAssistant(messageData, undefined, 123);
+      });
+
       it('logs the error when the assistant queue is unavailable', async () => {
         const error = new Error('broker down');
         mockLoggingService.getLastLogByContactInfo.mockResolvedValueOnce(
@@ -521,15 +572,35 @@ describe('MessageReceivedUseCase', () => {
   });
 });
 
-describe('isFreeText', () => {
+describe('parseConfirmation', () => {
   it.each([
-    ['Posso levar acompanhante?', true],
-    ['qual o endereço da clínica', true],
-    ['remarcar?', true],
-    ['talvez', false],
-    ['  ok  ', false],
-    ['nota 4', false],
+    ['sim', 'confirm'],
+    ['  Sim ', 'confirm'],
+    ['SIM!!', 'confirm'],
+    ['s', 'confirm'],
+    ['Sim, com certeza. Obrigado!', 'confirm'],
+    ['não', 'cancel'],
+    ['Nao.', 'cancel'],
+    ['N', 'cancel'],
+    ['não, obrigado', undefined],
+    ['não posso ir', undefined],
+    ['sim, mas preciso remarcar', undefined],
+    ['sim?', undefined],
+    ['talvez', undefined],
+    ['', undefined],
   ])('%p -> %p', (text, expected) => {
-    expect(isFreeText(text)).toBe(expected);
+    expect(parseConfirmation(text)).toBe(expected);
+  });
+});
+
+describe('looksLikeRating', () => {
+  it.each([
+    ['4', true],
+    [' 10 ', true],
+    ['4,5', true],
+    ['nota 4', false],
+    ['ótimo', false],
+  ])('%p -> %p', (text, expected) => {
+    expect(looksLikeRating(text)).toBe(expected);
   });
 });

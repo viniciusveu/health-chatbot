@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from assistant.agent.graph import EMERGENCY_MESSAGE, HANDOFF_MESSAGE
+from assistant.agent.graph import EMERGENCY_MESSAGE, HANDOFF_MESSAGE, HandoffReason
 from assistant.knowledge.store import SearchResult
 from assistant.worker.contract import AssistantQuestion
 from assistant.worker.handler import Outcome, QuestionHandler
@@ -126,3 +126,58 @@ def test_a_failed_publish_propagates_so_the_broker_redelivers():
         asyncio.run(handler.handle(QUESTION))
 
     assert interactions.rows == {}
+
+
+def test_an_incomplete_agent_state_is_handed_off():
+    handler, _, interactions, publisher = make(agent=FakeAgent({"route": "answered"}))
+
+    assert asyncio.run(handler.handle(QUESTION)) is Outcome.ANSWERED
+
+    assert sent(publisher)[0]["message"] == HANDOFF_MESSAGE
+    assert interactions.rows[7].handoff_reason == "assistant_error"
+
+
+def test_a_failed_agent_still_sends_the_emergency_message():
+    handler, _, interactions, publisher = make(agent=FakeAgent(error=TimeoutError("gemini")))
+    question = QUESTION.model_copy(update={"question": "Estou com dor no peito"})
+
+    asyncio.run(handler.handle(question))
+
+    assert sent(publisher)[0]["message"] == EMERGENCY_MESSAGE
+    assert interactions.rows[7].route == "emergency"
+
+
+def test_an_unanswered_question_gets_a_handoff_without_the_agent():
+    handler, agent, interactions, publisher = make()
+    question = QUESTION.model_copy(update={"follow_up": "Para confirmar, responda sim ou não."})
+
+    outcome = asyncio.run(handler.handle_unanswered(question, HandoffReason.ASSISTANT_UNAVAILABLE))
+
+    assert outcome is Outcome.ANSWERED
+    assert agent.questions == []
+    assert sent(publisher)[0]["message"] == (
+        f"{HANDOFF_MESSAGE}\n\nPara confirmar, responda sim ou não."
+    )
+    assert interactions.rows[7].route == "handoff"
+    assert interactions.rows[7].handoff_reason == "assistant_unavailable"
+
+
+def test_an_unanswered_emergency_gets_the_emergency_message_alone():
+    handler, _, _, publisher = make()
+    question = QUESTION.model_copy(
+        update={"question": "minha mãe desmaiou", "follow_up": "Para confirmar, responda sim."}
+    )
+
+    asyncio.run(handler.handle_unanswered(question, HandoffReason.ASSISTANT_UNAVAILABLE))
+
+    assert sent(publisher)[0]["message"] == EMERGENCY_MESSAGE
+
+
+def test_an_unanswered_question_that_was_answered_is_skipped():
+    handler, _, _, publisher = make()
+
+    asyncio.run(handler.handle(QUESTION))
+    outcome = asyncio.run(handler.handle_unanswered(QUESTION, HandoffReason.ASSISTANT_ERROR))
+
+    assert outcome is Outcome.DUPLICATE
+    assert len(publisher.packets) == 1

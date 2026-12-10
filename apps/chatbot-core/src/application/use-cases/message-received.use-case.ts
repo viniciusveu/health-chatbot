@@ -24,13 +24,76 @@ type Decision =
   | { kind: 'reply'; contextType: ContextOptions; message: string }
   | { kind: 'assistant'; followUp?: string };
 
+/** Lowercase words without accents or punctuation: "Não!" -> ["nao"]. */
+export function words(text: string): string[] {
+  return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+const AFFIRMATIVE = new Set([
+  'sim',
+  's',
+  'yes',
+  'confirmo',
+  'confirmado',
+  'confirmada',
+]);
+const NEGATIVE = new Set(['nao', 'n', 'no']);
+/** Words that may follow "sim" without changing its meaning. */
+const COURTESY = new Set([
+  ...AFFIRMATIVE,
+  'obrigado',
+  'obrigada',
+  'obg',
+  'ok',
+  'claro',
+  'com',
+  'certeza',
+  'pode',
+  'confirmar',
+  'estarei',
+  'estaremos',
+  'irei',
+  'vou',
+  'la',
+  'presente',
+  'bom',
+  'boa',
+  'dia',
+  'tarde',
+  'noite',
+]);
+
+export type ConfirmationAnswer = 'confirm' | 'cancel';
+
 /**
- * A question or a sentence, as opposed to a one-word answer such as "talvez".
- * One-word answers to a pending question keep the old validation reply.
+ * Reads a reply to the confirmation request. "Sim, estarei lá, obrigado"
+ * confirms. Cancelling cannot be undone by the patient, so only a bare "não"
+ * cancels. Anything else ("não vou conseguir ir", "sim, mas preciso
+ * remarcar", "sim, estou com dor no peito", "sim?") goes to the assistant,
+ * whose guardrails catch emergencies, followed by the reminder to answer
+ * sim or não.
  */
-export function isFreeText(text: string): boolean {
-  const trimmed = text.trim();
-  return trimmed.includes('?') || trimmed.split(/\s+/).length >= 3;
+export function parseConfirmation(
+  text: string,
+): ConfirmationAnswer | undefined {
+  if (text.includes('?')) return undefined;
+  const [first, ...rest] = words(text);
+  if (first === undefined) return undefined;
+  if (NEGATIVE.has(first)) return rest.length === 0 ? 'cancel' : undefined;
+  if (AFFIRMATIVE.has(first) && rest.every((word) => COURTESY.has(word))) {
+    return 'confirm';
+  }
+  return undefined;
+}
+
+/** A number on its own, such as "4" or "10": meant as a rating, valid or not. */
+export function looksLikeRating(text: string): boolean {
+  return /^\d+([.,]\d+)?$/.test(text.trim());
 }
 
 @Injectable()
@@ -89,26 +152,22 @@ export class MessageReceivedUseCase {
   }
 
   /**
-   * Replies to a pending question (confirmation or rating) stay in this
-   * service, which owns the conversation state. Everything else, including
-   * questions asked while a confirmation is pending, goes to the assistant.
+   * Answers to a pending question (confirmation or rating) stay in this
+   * service, which owns the conversation state. Everything else goes to the
+   * assistant, whose guardrails catch emergencies even in a one-word message.
    */
   async decide(
     lastAction: LogDto | undefined,
     data: ReceivedMessageDto,
   ): Promise<Decision> {
-    const answer = data.Body.trim().toLowerCase();
-
     switch (lastAction?.contextType) {
-      case ContextOptions.CONFIRM_APPOINTMENT:
-        if (
-          this.confirmAppointmentResponseValidator(answer) ||
-          !isFreeText(data.Body)
-        ) {
+      case ContextOptions.CONFIRM_APPOINTMENT: {
+        const answer = parseConfirmation(data.Body);
+        if (answer) {
           return {
             kind: 'reply',
             contextType: ContextOptions.CONFIRM_APPOINTMENT,
-            message: await this.confirmAppointmentResponse(lastAction, data),
+            message: await this.confirmAppointmentResponse(lastAction, answer),
           };
         }
         return {
@@ -117,12 +176,10 @@ export class MessageReceivedUseCase {
             ? CONFIRMATION_FOLLOW_UP
             : undefined,
         };
+      }
 
       case ContextOptions.COLLECT_FEEDBACK:
-        if (
-          this.collectFeedbackResponseValidator(answer) ||
-          !isFreeText(data.Body)
-        ) {
+        if (looksLikeRating(data.Body)) {
           return {
             kind: 'reply',
             contextType: ContextOptions.COLLECT_FEEDBACK,
@@ -171,16 +228,9 @@ export class MessageReceivedUseCase {
 
   async confirmAppointmentResponse(
     lastContext: LogDto,
-    data: ReceivedMessageDto,
+    answer: ConfirmationAnswer,
   ): Promise<string> {
-    const userResponse = data.Body.trim().toLowerCase();
-
-    const isValid = this.confirmAppointmentResponseValidator(userResponse);
-    if (!isValid) {
-      return 'Por favor, responda apenas com sim ou não. \nEm caso de dúvidas, entre em contato no 0500.';
-    }
-
-    if (this.isPositive(userResponse)) {
+    if (answer === 'confirm') {
       await this.appointmentRepository.confirmAppointmentById(
         lastContext.appointmentId,
       );
@@ -195,13 +245,5 @@ export class MessageReceivedUseCase {
 
   collectFeedbackResponseValidator(input: string): boolean {
     return ['0', '1', '2', '3', '4', '5'].includes(input);
-  }
-
-  confirmAppointmentResponseValidator(input: string): boolean {
-    return ['sim', 'não', 'nao', 's', 'n', 'yes', 'no'].includes(input);
-  }
-
-  isPositive(input: string): boolean {
-    return ['sim', 's', 'yes'].includes(input.toLowerCase());
   }
 }
