@@ -1,6 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { parseNonNegativeNumber, retryWithBackoff } from '@app/shared/helpers';
+import {
+  describeError,
+  parseNonNegativeNumber,
+  retryWithBackoff,
+} from '@app/shared/helpers';
 
 const DEFAULT_BASE_URL = 'https://api.hubapi.com';
 const DEFAULT_API_VERSION = '2026-09';
@@ -148,7 +152,7 @@ export class HubSpotClient {
         shouldRetry: isRetryableHubSpotError,
         onRetry: (error, attempt, delayMs) =>
           this.logger.warn(
-            `HubSpot ${method} ${path} failed (attempt ${attempt}): ${error}. Retrying in ${delayMs}ms`,
+            `HubSpot ${method} ${path} failed (attempt ${attempt}): ${describeError(error)}. Retrying in ${delayMs}ms`,
           ),
       },
     );

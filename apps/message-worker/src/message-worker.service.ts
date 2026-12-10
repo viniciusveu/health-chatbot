@@ -2,6 +2,7 @@ import { LoggingService } from '@app/logging';
 import { QueueClient } from '@app/queue';
 import { MessageDataDto } from '@app/shared/dtos';
 import { InternalContextOptions } from '@app/shared/enums';
+import { describeError, stackFrames } from '@app/shared/helpers';
 import { Injectable, Logger } from '@nestjs/common';
 import { TwilioService } from './twilio.service';
 import { ConfigService } from '@nestjs/config';
@@ -21,33 +22,40 @@ export class MessageWorkerService {
     // The event id only: the payload holds the patient's number and message.
     this.logger.log(`Sending message for event ${data.eventId}`);
 
+    let sid: string;
     try {
-      if (this.configService.get('NODE_ENV') === 'test') {
-        await new Promise((resolve) => setTimeout(resolve, 3000));
-        this.logger.log(`Event ${data.eventId}: send mocked (NODE_ENV=test)`);
-        await this.loggingService.messageSent({
-          id: data.eventId,
-          sid: 'mock',
-        });
-        return;
-      }
-
-      const msgSid = await this.twilioService.sendWhatsappMessage(
-        data.contact,
-        data.message,
-      );
-
-      await this.loggingService.messageSent({ id: data.eventId, sid: msgSid });
+      sid = await this.send(data);
     } catch (error) {
+      // The full error goes to MessageLog: Twilio's messages can quote the number.
+      this.logger.error(
+        `Event ${data.eventId}: send failed (${describeError(error)})`,
+        stackFrames(error),
+      );
       await this.loggingService.messageSent({
         id: data.eventId,
         msgError: `${error}`,
       });
-      // The full error is in MessageLog; Twilio's messages can quote the number.
+      return;
+    }
+
+    try {
+      await this.loggingService.messageSent({ id: data.eventId, sid });
+    } catch (error) {
+      // Sent all the same: a retry would message the patient twice.
       this.logger.error(
-        `Event ${data.eventId}: send failed (${error?.code ?? error?.name ?? 'unknown error'})`,
+        `Event ${data.eventId}: sent as ${sid}, but MessageLog was not updated (${describeError(error)})`,
+        stackFrames(error),
       );
     }
+  }
+
+  private async send(data: MessageDataDto): Promise<string> {
+    if (this.configService.get('NODE_ENV') === 'test') {
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      this.logger.log(`Event ${data.eventId}: send mocked (NODE_ENV=test)`);
+      return 'mock';
+    }
+    return this.twilioService.sendWhatsappMessage(data.contact, data.message);
   }
 
   /**

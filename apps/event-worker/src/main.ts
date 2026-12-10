@@ -15,21 +15,26 @@ async function bootstrap() {
 
   // Hybrid app: HTTP for inbound webhooks, RabbitMQ for chatbot events that
   // must reach the CRM (outbound integrations).
-  app.connectMicroservice<MicroserviceOptions>({
-    transport: Transport.RMQ,
-    options: {
-      ...generateQueueOptions(
-        QueuesEnum.INTEGRATIONS,
-        INTEGRATIONS_QUEUE_TTL_MS,
-      ),
-      // One event at a time, acknowledged by the handler when it is done
-      // (HubSpotFeedbackController): a backlog reaches HubSpot at a pace its
-      // rate limits accept, and two ratings for the same appointment are
-      // written in the order they were given.
-      noAck: false,
-      prefetchCount: 1,
+  app.connectMicroservice<MicroserviceOptions>(
+    {
+      transport: Transport.RMQ,
+      options: {
+        ...generateQueueOptions(
+          QueuesEnum.INTEGRATIONS,
+          INTEGRATIONS_QUEUE_TTL_MS,
+        ),
+        // One event at a time, acknowledged by the handler when it is done
+        // (HubSpotFeedbackController): a backlog reaches HubSpot at a pace its
+        // rate limits accept, and two ratings for the same appointment are
+        // written in the order they were given.
+        noAck: false,
+        prefetchCount: 1,
+      },
     },
-  });
+    // The RabbitMQ handlers get the same global filter, interceptor and pipe
+    // as the HTTP routes; a hybrid app does not share them by default.
+    { inheritAppConfig: true },
+  );
   await app.startAllMicroservices();
 
   await app.listen(process.env.EVENT_WORKER_PORT ?? 3000);

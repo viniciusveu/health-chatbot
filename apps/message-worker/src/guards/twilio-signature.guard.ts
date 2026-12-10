@@ -37,7 +37,11 @@ export class TwilioSignatureGuard implements CanActivate {
     const url = this.resolvePublicUrl(request);
 
     if (!validateRequest(authToken, signature, url, request.body ?? {})) {
-      this.logger.warn(`Rejected webhook with invalid signature for ${url}`);
+      // Scheme and host help to spot a proxy mismatch; a query string can
+      // carry tokens.
+      this.logger.warn(
+        `Rejected webhook with invalid signature for ${url.split('?')[0]}`,
+      );
       throw new ForbiddenException('Invalid Twilio signature');
     }
 

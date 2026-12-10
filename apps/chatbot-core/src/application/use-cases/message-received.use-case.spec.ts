@@ -46,9 +46,6 @@ const mockAssistantGateway = {
   ask: jest.fn(),
 };
 
-// Spy on console.log
-const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
-
 describe('MessageReceivedUseCase', () => {
   let useCase: MessageReceivedUseCase;
   let appointmentRepository: AppointmentRepository;
@@ -396,6 +393,9 @@ describe('MessageReceivedUseCase', () => {
     // --- Error Handling ---
     it('should log error if getLastLogByContactInfo fails', async () => {
       // Arrange
+      const errorLog = jest
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => {});
       const error = new Error('DB Log Error');
       mockLoggingService.getLastLogByContactInfo.mockRejectedValueOnce(error);
 
@@ -406,7 +406,15 @@ describe('MessageReceivedUseCase', () => {
       expect(loggingService.getLastLogByContactInfo).toHaveBeenCalledWith(
         contactNumber,
       );
-      expect(consoleLogSpy).toHaveBeenCalledWith(error);
+      // The class and stack frames: the message can quote the patient's text.
+      expect(errorLog).toHaveBeenCalledWith(
+        `Event ${receivedMessageData.eventId} failed (Error)`,
+        expect.stringContaining('at '),
+      );
+      expect(errorLog.mock.calls.flat().join('\n')).not.toContain(
+        error.message,
+      );
+      errorLog.mockRestore();
       expect(loggingService.eventProcessed).toHaveBeenCalledTimes(1);
       expect(loggingService.eventProcessed).toHaveBeenCalledWith({
         id: receivedMessageData.eventId,
@@ -539,6 +547,9 @@ describe('MessageReceivedUseCase', () => {
           ...baseLastLog,
           contextType: ContextOptions.CONFIRM_APPOINTMENT,
         });
+        const warnLog = jest
+          .spyOn(Logger.prototype, 'warn')
+          .mockImplementation(() => {});
         mockAppointmentRepository.getAppointmentById.mockRejectedValueOnce(
           new Error('db down'),
         );
@@ -546,6 +557,10 @@ describe('MessageReceivedUseCase', () => {
         await useCase.execute(messageData);
 
         expectHandedToAssistant(messageData, undefined, 123);
+        expect(warnLog).toHaveBeenCalledWith(
+          'Could not check appointment 123 (Error)',
+        );
+        warnLog.mockRestore();
       });
 
       it('hands a question to the assistant instead of treating it as a rating', async () => {

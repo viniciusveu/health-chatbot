@@ -28,13 +28,15 @@ const mockConfigService = {
   get: jest.fn(),
 };
 
-// Mock Logger methods if needed (e.g., for the warning in receiveMessage)
-jest.spyOn(Logger, 'log').mockImplementation(() => {});
-jest.spyOn(Logger, 'warn').mockImplementation(() => {});
-jest.spyOn(Logger, 'error').mockImplementation(() => {});
-// The service's own logger (sendMessage)
-jest.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
-jest.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+// Every way the service can log: Nest's static Logger and its own instance.
+const LOG_METHODS = ['log', 'warn', 'error', 'debug', 'verbose'] as const;
+const logSpies = LOG_METHODS.flatMap((method) => [
+  jest.spyOn(Logger, method).mockImplementation(() => {}),
+  jest.spyOn(Logger.prototype, method).mockImplementation(() => {}),
+]);
+/** Everything logged in the current test, as one string. */
+const loggedText = () =>
+  logSpies.map((spy) => JSON.stringify(spy.mock.calls)).join('\n');
 
 describe('MessageWorkerService', () => {
   let service: MessageWorkerService;
@@ -96,7 +98,9 @@ describe('MessageWorkerService', () => {
 
     it('should call LoggingService.messageSent with error if TwilioService fails', async () => {
       // Arrange
-      const twilioError = new Error('Twilio API Error');
+      const twilioError = new Error(
+        `The 'To' number ${testData.contact} is not a valid phone number.`,
+      );
       mockTwilioService.sendWhatsappMessage.mockRejectedValueOnce(twilioError);
       mockLoggingService.messageSent.mockResolvedValueOnce(undefined); // Logging the error succeeds
 
@@ -117,42 +121,34 @@ describe('MessageWorkerService', () => {
       // The event id and error class only: Twilio's messages can quote the number.
       expect(Logger.prototype.error).toHaveBeenCalledWith(
         'Event 123: send failed (Error)',
+        expect.stringContaining('at '),
       );
+      expect(loggedText()).not.toContain(testData.contact);
+      expect(loggedText()).not.toContain(testData.message);
     });
 
-    it('should call LoggingService.messageSent with error if LoggingService fails after successful send', async () => {
+    it('does not record a sent message as failed when only the MessageLog update fails', async () => {
       // Arrange
       const loggingError = new Error('Logging DB Error');
       mockTwilioService.sendWhatsappMessage.mockResolvedValueOnce(mockSid);
-      // First call (success log) fails, second call (error log) succeeds
-      mockLoggingService.messageSent
-        .mockRejectedValueOnce(loggingError)
-        .mockResolvedValueOnce(undefined);
+      mockLoggingService.messageSent.mockRejectedValueOnce(loggingError);
 
       // Act
       await service.sendMessage(testData);
 
       // Assert
       expect(mockTwilioService.sendWhatsappMessage).toHaveBeenCalledTimes(1);
-      expect(mockTwilioService.sendWhatsappMessage).toHaveBeenCalledWith(
-        testData.contact,
-        testData.message,
-      );
-      // LoggingService.messageSent is called twice: once in try, once in catch
-      expect(mockLoggingService.messageSent).toHaveBeenCalledTimes(2);
-      // First call (attempted success log)
-      expect(mockLoggingService.messageSent).toHaveBeenNthCalledWith(1, {
+      // One attempt to record the sid; no "send failed" written over it.
+      expect(mockLoggingService.messageSent).toHaveBeenCalledTimes(1);
+      expect(mockLoggingService.messageSent).toHaveBeenCalledWith({
         id: testData.eventId,
         sid: mockSid,
       });
-      // Second call (logging the error from the first call)
-      expect(mockLoggingService.messageSent).toHaveBeenNthCalledWith(2, {
-        id: testData.eventId,
-        msgError: `${loggingError}`,
-      });
       expect(Logger.prototype.error).toHaveBeenCalledWith(
-        'Event 123: send failed (Error)',
+        `Event 123: sent as ${mockSid}, but MessageLog was not updated (Error)`,
+        expect.stringContaining('at '),
       );
+      expect(loggedText()).not.toContain('send failed');
     });
   });
 
@@ -176,9 +172,8 @@ describe('MessageWorkerService', () => {
       expect(Logger.log).toHaveBeenCalledWith(
         'Received Twilio message (no MessageSid)',
       );
-      const logged = JSON.stringify((Logger.log as jest.Mock).mock.calls);
-      expect(logged).not.toContain(testFrom);
-      expect(logged).not.toContain(testBody);
+      expect(loggedText()).not.toContain(testFrom);
+      expect(loggedText()).not.toContain(testBody);
       expect(mockLoggingService.messageReceived).toHaveBeenCalledTimes(1);
       expect(mockLoggingService.messageReceived).toHaveBeenCalledWith({
         from: testFrom,

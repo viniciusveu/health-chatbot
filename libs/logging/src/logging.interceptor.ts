@@ -6,6 +6,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { Observable, tap } from 'rxjs';
+import { describeError } from '@app/shared/helpers';
 
 /**
  * Logs what reached the service and how long it took, never the content.
@@ -27,7 +28,7 @@ export class LoggingInterceptor implements NestInterceptor {
         next: () => this.logger.log(`${label} handled in ${elapsed()}`),
         error: (error: unknown) =>
           this.logger.warn(
-            `${label} failed in ${elapsed()}: ${errorName(error)}`,
+            `${label} failed in ${elapsed()}: ${describeError(error)}`,
           ),
       }),
     );
@@ -51,14 +52,4 @@ function describe(context: ExecutionContext): string {
   }
 
   return context.getType();
-}
-
-/** The error class (and HTTP status), not its message: messages can echo the input. */
-function errorName(error: unknown): string {
-  if (!(error instanceof Error)) return typeof error;
-  const status =
-    'getStatus' in error && typeof error.getStatus === 'function'
-      ? ` ${error.getStatus()}`
-      : '';
-  return `${error.constructor.name}${status}`;
 }

@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
 import { lastValueFrom } from 'rxjs';
+import { describeError, stackFrames } from '@app/shared/helpers';
 
 @Injectable()
 export class QueueClient implements OnModuleInit, OnModuleDestroy {
@@ -33,7 +34,10 @@ export class QueueClient implements OnModuleInit, OnModuleDestroy {
         defaultValue: undefined,
       });
     } catch (error) {
-      Logger.error('❌ Error emitting event to queue:', error);
+      Logger.error(
+        `❌ Error emitting "${pattern}" to the queue: ${describeError(error)}`,
+        stackFrames(error),
+      );
       throw error;
     }
   }
