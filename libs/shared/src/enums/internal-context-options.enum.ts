@@ -13,4 +13,9 @@ export enum InternalContextOptions {
    * @abstract A free-text question for the AI assistant [chatbot -> assistant]
    */
   ASSISTANT_QUESTION = 'assistant-question',
+
+  /**
+   * @abstract A patient rated an appointment [chatbot -> event-worker -> CRM]
+   */
+  FEEDBACK_RECEIVED = 'feedback-received',
 }

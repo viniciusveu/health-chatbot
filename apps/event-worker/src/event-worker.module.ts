@@ -11,6 +11,8 @@ import { LoggingModule } from '@app/logging';
 import { HubSpotModule } from '@app/hubspot';
 import { HubSpotWebhookController } from './integrations/hubspot/hubspot-webhook.controller';
 import { HubSpotWebhookService } from './integrations/hubspot/hubspot-webhook.service';
+import { HubSpotFeedbackController } from './integrations/hubspot/hubspot-feedback.controller';
+import { HubSpotFeedbackSyncService } from './integrations/hubspot/hubspot-feedback-sync.service';
 
 @Module({
   imports: [
@@ -23,10 +25,15 @@ import { HubSpotWebhookService } from './integrations/hubspot/hubspot-webhook.se
     QueueModule.register(QueuesEnum.CHATBOT),
     HubSpotModule,
   ],
-  controllers: [EventWorkerController, HubSpotWebhookController],
+  controllers: [
+    EventWorkerController,
+    HubSpotWebhookController,
+    HubSpotFeedbackController,
+  ],
   providers: [
     EventWorkerService,
     HubSpotWebhookService,
+    HubSpotFeedbackSyncService,
     {
       provide: APP_INTERCEPTOR,
       useClass: LoggingInterceptor,

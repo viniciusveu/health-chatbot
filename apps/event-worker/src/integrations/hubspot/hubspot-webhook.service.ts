@@ -14,7 +14,7 @@ import {
 
 const DEAL_STAGE_CHANGE = 'deal.propertyChange';
 const DEAL_STAGE_PROPERTY = 'dealstage';
-const DEFAULT_APPOINTMENT_ID_PROPERTY = 'appointment_id';
+export const DEFAULT_APPOINTMENT_ID_PROPERTY = 'appointment_id';
 
 /**
  * Parses HUBSPOT_DEAL_STAGE_EVENTS, e.g.
@@ -62,7 +62,7 @@ export class HubSpotWebhookService {
       configService.get<string>('HUBSPOT_DEAL_STAGE_EVENTS'),
     );
     this.appointmentIdProperty =
-      configService.get<string>('HUBSPOT_APPOINTMENT_ID_PROPERTY') ??
+      configService.get<string>('HUBSPOT_APPOINTMENT_ID_PROPERTY') ||
       DEFAULT_APPOINTMENT_ID_PROPERTY;
   }
 
@@ -102,9 +102,11 @@ export class HubSpotWebhookService {
 
       // A missing or malformed id will never succeed, so it is skipped
       // instead of failing the batch and making HubSpot retry for 24 hours.
-      if (!appointmentId || !/^\d+$/.test(appointmentId.trim())) {
+      // Only the plain form is accepted ("42", not " 42" or "042"): the
+      // rating is written back by searching the deal for exactly that text.
+      if (!appointmentId || !/^[1-9]\d*$/.test(appointmentId)) {
         this.logger.warn(
-          `Deal ${event.objectId} has no valid "${this.appointmentIdProperty}": ${appointmentId}`,
+          `Deal ${event.objectId} has no valid "${this.appointmentIdProperty}" (a number without spaces or leading zeros): ${appointmentId}`,
         );
         result.ignored++;
         continue;
@@ -114,7 +116,7 @@ export class HubSpotWebhookService {
         const { duplicate } = await this.eventWorkerService.emitEvent(
           {
             event: this.stageEvents.get(event.propertyValue),
-            appointmentId: appointmentId.trim(),
+            appointmentId,
           },
           `hubspot:${event.portalId}:${event.eventId}`,
         );
