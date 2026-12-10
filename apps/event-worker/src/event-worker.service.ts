@@ -65,7 +65,8 @@ export class EventWorkerService {
     }
 
     try {
-      await this.queueClient.emit(event, { eventId, ...data });
+      // eventId last: the one just stored wins over one sent in the request.
+      await this.queueClient.emit(event, { ...data, eventId });
     } catch (error) {
       await this.loggingService.eventFailed({
         id: eventId,

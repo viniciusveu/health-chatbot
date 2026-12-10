@@ -62,6 +62,15 @@ describe('EventWorkerService', () => {
       expect(result).toEqual({ eventId: 1, duplicate: false });
     });
 
+    it('publishes the stored eventId, not one sent in the request', async () => {
+      await eventWorkerService.emitEvent({ ...data, eventId: 999 });
+
+      expect(queueClient.emit).toHaveBeenCalledWith(
+        data.event,
+        expect.objectContaining({ eventId: 1 }),
+      );
+    });
+
     it('should throw error when data is null', async () => {
       await expect(eventWorkerService.emitEvent(null)).rejects.toThrow(
         'EventDataDto is null or undefined',
