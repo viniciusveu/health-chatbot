@@ -27,52 +27,58 @@ export class RedactedExceptionFilter implements ExceptionFilter {
 
   catch(exception: unknown, host: ArgumentsHost) {
     const isRpc = host.getType() === 'rpc';
+    const httpFilter = new BaseExceptionFilter(this.adapterHost?.httpAdapter);
     const unexpected = unexpectedError(exception, isRpc);
 
     if (unexpected) {
-      this.logger.error(describeError(unexpected), stackFrames(unexpected));
-      exception = silenced(exception);
+      this.logger.error(
+        describeError(unexpected.error),
+        stackFrames(unexpected.error),
+      );
+      exception = silenced(exception, httpFilter);
     }
 
     return isRpc
       ? this.rpcFilter.catch(exception, host)
-      : new BaseExceptionFilter(this.adapterHost?.httpAdapter).catch(
-          exception,
-          host,
-        );
+      : httpFilter.catch(exception, host);
   }
 }
 
-/** The error Nest's own handler would log, if any. */
-function unexpectedError(exception: unknown, isRpc: boolean): unknown {
+/** The error Nest's own handler would log, if any (`throw null` included). */
+function unexpectedError(
+  exception: unknown,
+  isRpc: boolean,
+): { error: unknown } | undefined {
   if (exception instanceof IntrinsicException) return undefined;
   if (!isRpc) {
-    return exception instanceof HttpException ? undefined : exception;
+    return exception instanceof HttpException
+      ? undefined
+      : { error: exception };
   }
-  if (!(exception instanceof RpcException)) return exception;
+  if (!(exception instanceof RpcException)) return { error: exception };
   const inner = exception.getError();
-  return inner instanceof Error && inner !== exception ? inner : undefined;
+  return inner instanceof Error && inner !== exception
+    ? { error: inner }
+    : undefined;
 }
 
 /**
- * A stand-in that Nest answers the same way but does not log. An HTTP error
- * from Express middleware, such as body-parser's 400 or 413, keeps its status
- * and public message.
+ * A stand-in that Nest answers the same way but does not log. Whatever Nest
+ * treats as an HTTP error (body-parser's 400 and 413, a thrown
+ * `{ statusCode, message }`) keeps its status and public message.
  */
-function silenced(exception: unknown): IntrinsicException {
+function silenced(
+  exception: unknown,
+  httpFilter: BaseExceptionFilter,
+): IntrinsicException {
   const quiet = new IntrinsicException();
-  const source = exception as Partial<
-    Record<'expose' | 'statusCode' | 'status' | 'message', unknown>
-  >;
-  if (
-    typeof source?.expose === 'boolean' &&
-    Number.isInteger(source.statusCode)
-  ) {
+  if (httpFilter.isHttpError(exception)) {
+    // Shaped as an "http-errors" error, with the message Nest would send.
     Object.assign(quiet, {
-      expose: source.expose,
-      statusCode: source.statusCode,
-      status: source.status,
-      message: source.message,
+      statusCode: exception.statusCode,
+      status: exception.statusCode,
+      expose: true,
+      message: httpFilter.getHttpErrorMessage(exception),
     });
   }
   return quiet;

@@ -36,6 +36,22 @@ describe('describeError', () => {
     expect(describeError(error)).toBe(expected);
   });
 
+  it('follows the cause, which a wrapper would otherwise hide', () => {
+    const dbDown = Object.assign(new Error(`insert ${PHONE} failed`), {
+      code: 'P1001',
+    });
+    const wrapped = new Error(`${dbDown}`, { cause: dbDown });
+
+    expect(describeError(wrapped)).toBe('Error <- Error P1001');
+  });
+
+  it('stops on a circular cause', () => {
+    const error = new Error('x');
+    error.cause = error;
+
+    expect(describeError(error)).toBe('Error <- Error <- Error <- Error');
+  });
+
   it('ignores a "code" that is not an identifier', () => {
     const error = Object.assign(new Error('x'), { code: `call ${PHONE} now` });
 
@@ -66,6 +82,24 @@ describe('stackFrames', () => {
     );
 
     expect(frames).not.toContain(PHONE);
+  });
+
+  it('keeps async frames that end without a line number', () => {
+    const error = new Error(`failed for ${PHONE}`);
+    error.stack = [
+      `Error: failed for ${PHONE}`,
+      '    at send (/app/dist/main.js:10:5)',
+      '    at async Promise.all (index 0)',
+      '    at async handle (/app/dist/main.js:20:3)',
+    ].join('\n');
+
+    expect(stackFrames(error)).toBe(
+      [
+        '    at send (/app/dist/main.js:10:5)',
+        '    at async Promise.all (index 0)',
+        '    at async handle (/app/dist/main.js:20:3)',
+      ].join('\n'),
+    );
   });
 
   it('returns undefined when there is no stack', () => {

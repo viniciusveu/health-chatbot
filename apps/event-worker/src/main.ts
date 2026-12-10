@@ -2,6 +2,8 @@ import { NestFactory } from '@nestjs/core';
 import { EventWorkerModule } from './event-worker.module';
 import { ValidationPipe } from '@nestjs/common';
 import { MicroserviceOptions, Transport } from '@nestjs/microservices';
+import { LoggingInterceptor } from '@app/logging/logging.interceptor';
+import { RedactedExceptionFilter } from '@app/logging/redacted-exception.filter';
 import { QueuesEnum } from '@app/shared/enums';
 import {
   generateQueueOptions,
@@ -15,7 +17,7 @@ async function bootstrap() {
 
   // Hybrid app: HTTP for inbound webhooks, RabbitMQ for chatbot events that
   // must reach the CRM (outbound integrations).
-  app.connectMicroservice<MicroserviceOptions>(
+  const integrations = app.connectMicroservice<MicroserviceOptions>(
     {
       transport: Transport.RMQ,
       options: {
@@ -31,10 +33,17 @@ async function bootstrap() {
         prefetchCount: 1,
       },
     },
-    // The RabbitMQ handlers get the same global filter, interceptor and pipe
-    // as the HTTP routes; a hybrid app does not share them by default.
-    { inheritAppConfig: true },
+    // Deferred, so that the enhancers below are in place when the handlers
+    // are bound (on startAllMicroservices); otherwise Nest ignores them.
+    { deferInitialization: true },
   );
+  // A hybrid app does not share its global enhancers with the queue, and
+  // here it should not share them all: the handler acks by hand, so a pipe
+  // that rejected an event before the handler ran would leave it unacked and,
+  // with prefetchCount 1, block the queue. So only the filter and the
+  // interceptor, which never stop an event from reaching the handler.
+  integrations.useGlobalFilters(new RedactedExceptionFilter());
+  integrations.useGlobalInterceptors(new LoggingInterceptor());
   await app.startAllMicroservices();
 
   await app.listen(process.env.EVENT_WORKER_PORT ?? 3000);

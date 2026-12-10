@@ -5,6 +5,7 @@ import {
   HubSpotClient,
   isRetryableHubSpotError,
 } from './hubspot.client';
+import { describeError } from '@app/shared/helpers';
 
 const ENV: Record<string, string> = {
   HUBSPOT_ACCESS_TOKEN: 'test-token',
@@ -27,6 +28,27 @@ function buildClient() {
   } as unknown as ConfigService;
   return new HubSpotClient(configService);
 }
+
+describe('HubSpotApiError', () => {
+  it("names HubSpot's error category, for logs that cannot show the body", () => {
+    const body = JSON.stringify({
+      status: 'error',
+      category: 'VALIDATION_ERROR',
+      message: 'Property values were not valid: phone 5511999990000',
+    });
+
+    const error = new HubSpotApiError(400, body);
+
+    expect(error.code).toBe('VALIDATION_ERROR');
+    expect(describeError(error)).toBe('HubSpotApiError 400 VALIDATION_ERROR');
+  });
+
+  it('has no code when the body is not HubSpot JSON', () => {
+    expect(new HubSpotApiError(502, '<html>Bad gateway</html>').code).toBe(
+      undefined,
+    );
+  });
+});
 
 describe('isRetryableHubSpotError', () => {
   it.each([429, 500, 502, 503])('retries HTTP %i', (status) => {

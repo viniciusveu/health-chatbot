@@ -19,11 +19,28 @@ export interface HubSpotRecord {
 }
 
 export class HubSpotApiError extends Error {
+  /**
+   * HubSpot's error category, such as VALIDATION_ERROR or OBJECT_NOT_FOUND:
+   * enough to tell failures apart in a log line, which cannot hold the body
+   * because the body can echo a record's values.
+   */
+  readonly code?: string;
+
   constructor(
     readonly status: number,
     readonly body: string,
   ) {
     super(`HubSpot API responded ${status}: ${body}`);
+    this.code = categoryOf(body);
+  }
+}
+
+function categoryOf(body: string): string | undefined {
+  try {
+    const category = (JSON.parse(body) as { category?: unknown })?.category;
+    return typeof category === 'string' ? category : undefined;
+  } catch {
+    return undefined;
   }
 }
 

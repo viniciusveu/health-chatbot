@@ -113,6 +113,8 @@ describe('MessageReceivedUseCase', () => {
     queueClient = module.get<QueueClient>(QueueClient);
   });
 
+  afterEach(() => jest.restoreAllMocks());
+
   it('should be defined', () => {
     expect(useCase).toBeDefined();
   });
@@ -194,7 +196,6 @@ describe('MessageReceivedUseCase', () => {
           expect.objectContaining({ message: 'Obrigado pela avaliação.' }),
         );
         expect(loggingService.eventProcessed).not.toHaveBeenCalled();
-        errorLog.mockRestore();
       });
 
       it('should handle an out-of-range rating ("7"), log, and emit validation error message', async () => {
@@ -414,7 +415,6 @@ describe('MessageReceivedUseCase', () => {
       expect(errorLog.mock.calls.flat().join('\n')).not.toContain(
         error.message,
       );
-      errorLog.mockRestore();
       expect(loggingService.eventProcessed).toHaveBeenCalledTimes(1);
       expect(loggingService.eventProcessed).toHaveBeenCalledWith({
         id: receivedMessageData.eventId,
@@ -560,7 +560,6 @@ describe('MessageReceivedUseCase', () => {
         expect(warnLog).toHaveBeenCalledWith(
           'Could not check appointment 123 (Error)',
         );
-        warnLog.mockRestore();
       });
 
       it('hands a question to the assistant instead of treating it as a rating', async () => {

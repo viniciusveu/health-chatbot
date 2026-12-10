@@ -79,6 +79,48 @@ describe('RedactedExceptionFilter', () => {
     ]);
   });
 
+  it.each([
+    [
+      'a thrown { statusCode, message }',
+      { statusCode: 413, message: 'Too large' },
+      413,
+      'Too large',
+    ],
+    [
+      'an http-errors error it must not expose',
+      Object.assign(new Error(`db said ${PHONE}`), {
+        expose: false,
+        statusCode: 503,
+        status: 503,
+      }),
+      503,
+      'Service Unavailable',
+    ],
+  ])(
+    'answers %s with the status and message Nest would send',
+    (_, thrown, status, message) => {
+      filter.catch(thrown, host('http'));
+
+      expect(reply).toHaveBeenCalledWith(
+        expect.anything(),
+        { statusCode: status, message },
+        status,
+      );
+      expect(loggedText()).not.toContain(PHONE);
+    },
+  );
+
+  it('logs a thrown falsy value instead of passing it on', () => {
+    filter.catch(null, host('http'));
+
+    expect(reply).toHaveBeenCalledWith(
+      expect.anything(),
+      { statusCode: 500, message: 'Internal server error' },
+      500,
+    );
+    expect(logged).toEqual([['null', undefined]]);
+  });
+
   it('lets an HttpException through without logging it', () => {
     filter.catch(new BadRequestException('Missing field'), host('http'));
 
