@@ -2,7 +2,8 @@
 
 Python service that answers patients' questions about the clinic with **RAG**
 (retrieval-augmented generation) over [`knowledge-base/`](../../knowledge-base), using
-**pgvector** for semantic search and Gemini embeddings.
+**pgvector** for semantic search. Answers can come from Gemini, Claude (Anthropic) or OpenAI,
+and embeddings from Gemini or OpenAI, chosen in `.env`.
 
 A **LangGraph** workflow decides, for each message, whether to answer (citing the section
 it used), hand off to the clinic team, or send emergency instructions. A RabbitMQ worker
@@ -22,7 +23,7 @@ sequenceDiagram
         CC->>MW: send-message (handled as before)
     else anything else
         CC->>AW: assistant-question on assistant_queue
-        AW->>AW: LangGraph agent (RAG on pgvector, Gemini)
+        AW->>AW: LangGraph agent (RAG on pgvector + LLM)
         AW->>MW: send-message on message_worker_queue
     end
     MW->>P: reply via Twilio
@@ -43,7 +44,7 @@ sequenceDiagram
   broker confirms the reply (publisher confirms). The `assistant_interactions` table, keyed
   by the inbound message id, skips redeliveries. A crash between publishing and recording
   can still repeat an answer, which is better than leaving the patient without one.
-- **Failures end with a human.** If Gemini or the database fails, the patient gets the
+- **Failures end with a human.** If the LLM API or the database fails, the patient gets the
   handoff message (reason `assistant_error`) instead of silence. A question that fails twice,
   or waits in the queue past the 120 s TTL because the worker is down or busy, is
   dead-lettered to `assistant_queue.dlq`. The worker consumes that queue too and answers each
@@ -91,14 +92,43 @@ flowchart TD
 
 1. **Chunking.** Each `## Section` of a knowledge base document is one chunk. The embedded
    text starts with `Document > Section`, so short sections keep their context.
-2. **Embeddings.** `gemini-embedding-001` at 768 dimensions, with asymmetric task types:
-   `RETRIEVAL_DOCUMENT` for chunks and `RETRIEVAL_QUERY` for questions. Reduced-size vectors
-   are L2-normalized, as Google recommends for this model.
+2. **Embeddings.** 768 dimensions by default. With Gemini (`gemini-embedding-001`), chunks
+   and questions use asymmetric task types: `RETRIEVAL_DOCUMENT` and `RETRIEVAL_QUERY`. With
+   OpenAI (`text-embedding-3-small`), the API shortens the vectors to the configured size.
+   Both are L2-normalized here, as Google recommends for reduced-size vectors.
 3. **Storage.** The `knowledge_chunks` table in PostgreSQL with an HNSW index on cosine
    distance. No new infrastructure: the project already runs Postgres.
 4. **Incremental ingestion.** Each chunk stores a fingerprint of its text and of the
    embedding model, so re-running the ingestion only embeds what changed and deletes removed
    sections. Changing the model re-embeds everything.
+
+## Choosing the LLM providers
+
+| Provider | `CHAT_PROVIDER` default model | `EMBEDDING_PROVIDER` default model | Key |
+| --- | --- | --- | --- |
+| `gemini` (default) | `gemini-3.5-flash-lite` | `gemini-embedding-001` | `GOOGLE_API_KEY` |
+| `anthropic` | `claude-opus-5-5` | none: Anthropic has no embeddings API | `ANTHROPIC_API_KEY` |
+| `openai` | `gpt-6-luna` | `text-embedding-3-small` | `OPENAI_API_KEY` |
+
+- **Chat and embeddings are independent**, so Claude can answer while Gemini embeddings
+  search. `CHAT_MODEL` and `EMBEDDING_MODEL` override the defaults. A model left over from
+  another provider (say `CHAT_MODEL=gemini-…` with `CHAT_PROVIDER=anthropic`) and a missing
+  key fail at startup, not at the first question. Only the selected provider's package is
+  imported.
+- **The grounding gate works the same everywhere.** It needs `answerable` and `cited_ids`, so
+  each model returns the same structured output. Claude and OpenAI use JSON schema
+  structured outputs: Claude Opus 5.5 rejects the forced tool use that LangChain's default
+  method relies on.
+- **Provider details.** Claude requests opt in to server-side fallbacks: if a safety
+  classifier declines, the API retries on a fallback model within the same call. OpenAI
+  requests use the Responses API with `store: false`, because questions may contain health
+  data.
+- **Changing embeddings means ingesting again.** Vectors from two models are not comparable:
+  questions would score low against every section and all be handed off. The worker,
+  `assistant-ask` and `assistant-eval` compare the stored fingerprints with the knowledge base
+  and the current model at startup, without an API call, and log a warning when they differ.
+  Run `assistant-ingest` (with `--rebuild` if `EMBEDDING_DIMENSIONS` changed), then
+  `assistant-eval` again: a threshold calibrated for one model does not carry over.
 
 ## Running
 
@@ -106,7 +136,7 @@ flowchart TD
 docker compose up -d postgres          # Postgres 17 with pgvector
 cd apps/assistant
 uv sync
-uv run assistant-ingest                # embed knowledge-base/ (needs GOOGLE_API_KEY)
+uv run assistant-ingest                # embed knowledge-base/ (needs the embedding key)
 uv run assistant-eval                  # retrieval metrics on knowledge-base/eval
 uv run assistant-eval --agent          # plus routing accuracy of the full agent
 uv run assistant-ask "precisa de jejum para exame de colesterol?"
@@ -116,9 +146,10 @@ uv run assistant-worker                # answer WhatsApp questions from RabbitMQ
 With Docker, the `assistant-worker` service in `docker-compose.yml` runs the worker. Load the
 knowledge base once with `docker compose run --rm assistant-worker assistant-ingest`.
 
-Configuration comes from the repository `.env`: `GOOGLE_API_KEY`, `ASSISTANT_DATABASE_URL`,
-`RABBITMQ_URL`, `EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS`, `CHAT_MODEL`, `RETRIEVAL_TOP_K` and
-`HANDOFF_SCORE_THRESHOLD`. Set `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` to trace each
+Configuration comes from the repository `.env`: the provider keys (`GOOGLE_API_KEY`,
+`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`), `CHAT_PROVIDER`, `CHAT_MODEL`, `EMBEDDING_PROVIDER`,
+`EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS`, `ASSISTANT_DATABASE_URL`, `RABBITMQ_URL`,
+`RETRIEVAL_TOP_K` and `HANDOFF_SCORE_THRESHOLD`. Set `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` to trace each
 graph run in LangSmith. After changing `EMBEDDING_DIMENSIONS`, run
 `uv run assistant-ingest --rebuild`.
 
@@ -141,6 +172,6 @@ TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres \
 TEST_RABBITMQ_URL=amqp://guest:guest@localhost:5672 uv run pytest
 ```
 
-Tests use a deterministic fake embedder and a fake agent, so they never call the Gemini API.
+Tests use a deterministic fake embedder and a fake agent, so they never call an LLM API.
 With `TEST_DATABASE_URL` and `TEST_RABBITMQ_URL` set, the pgvector and RabbitMQ integration
 tests also run. CI runs them against service containers and also builds the worker image.

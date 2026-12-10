@@ -1,5 +1,12 @@
+import logging
+
 from assistant.knowledge.chunking import chunk_markdown
-from assistant.knowledge.ingest import ingest, plan_ingestion
+from assistant.knowledge.ingest import (
+    index_problem,
+    ingest,
+    plan_ingestion,
+    warn_if_index_stale,
+)
 from tests.fakes import FakeEmbedder, InMemoryStore
 
 DOC = """# Agendamento
@@ -64,3 +71,55 @@ def test_changing_the_embedding_model_re_embeds_everything():
 
     assert len(plan.to_embed) == 2
     assert plan.unchanged == []
+
+
+def test_an_index_in_sync_has_no_problem():
+    store, embedder = InMemoryStore(), FakeEmbedder()
+    chunks = chunk_markdown(DOC, "agendamento.md")
+    ingest(chunks, store, embedder)
+
+    assert index_problem(chunks, store, embedder) is None
+
+
+def test_an_empty_index_was_never_ingested():
+    chunks = chunk_markdown(DOC, "agendamento.md")
+
+    assert index_problem(chunks, InMemoryStore(), FakeEmbedder()) == (
+        "the knowledge base was never ingested"
+    )
+
+
+def test_switching_the_embedding_provider_without_ingesting_is_reported():
+    store = InMemoryStore()
+    chunks = chunk_markdown(DOC, "agendamento.md")
+    ingest(chunks, store, FakeEmbedder(model_name="gemini-embedding-001"))
+
+    problem = index_problem(chunks, store, FakeEmbedder(model_name="text-embedding-3-small"))
+
+    assert problem == "no stored section was embedded with text-embedding-3-small at 64 dimensions"
+
+
+def test_sections_edited_since_the_last_ingestion_are_reported():
+    store, embedder = InMemoryStore(), FakeEmbedder()
+    ingest(chunk_markdown(DOC, "agendamento.md"), store, embedder)
+    edited = DOC.replace("Pelo WhatsApp ou telefone.", "Pelo site.")
+
+    problem = index_problem(chunk_markdown(edited, "agendamento.md"), store, embedder)
+
+    assert problem == "1 new or changed and 0 removed sections since the last ingestion"
+
+
+def test_a_stale_index_is_logged_as_a_warning(tmp_path, caplog):
+    (tmp_path / "agendamento.md").write_text(DOC, encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING):
+        warn_if_index_stale(tmp_path, InMemoryStore(), FakeEmbedder())
+
+    assert "never ingested. Run assistant-ingest." in caplog.text
+
+
+def test_a_missing_knowledge_base_does_not_stop_the_caller(tmp_path, caplog):
+    with caplog.at_level(logging.WARNING):
+        warn_if_index_stale(tmp_path, InMemoryStore(), FakeEmbedder())
+
+    assert "Could not check the knowledge index" in caplog.text

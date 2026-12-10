@@ -28,11 +28,12 @@ from collections.abc import Awaitable, Callable
 import aio_pika
 from aio_pika.abc import AbstractChannel, AbstractIncomingMessage, AbstractQueue
 
-from assistant.agent.generator import GeminiAnswerGenerator
+from assistant.agent.generator import make_answer_generator
 from assistant.agent.graph import HandoffReason, build_graph
 from assistant.config import Settings
 from assistant.db import open_pool
-from assistant.knowledge.embeddings import GeminiEmbedder
+from assistant.knowledge.embeddings import make_embedder
+from assistant.knowledge.ingest import warn_if_index_stale
 from assistant.knowledge.store import KnowledgeStore
 from assistant.worker.contract import (
     ASSISTANT_QUEUE,
@@ -165,9 +166,7 @@ class Consumer:
 
 
 async def run(settings: Settings, stop: asyncio.Event) -> None:
-    embedder = GeminiEmbedder(
-        settings.embedding_model, settings.embedding_dimensions, settings.google_api_key
-    )
+    embedder = make_embedder(settings)
     # One pool for both stores: the question consumer and the dead-letter
     # consumer may each hold a connection at the same time.
     pool = open_pool(settings.database_url, max_size=2)
@@ -176,9 +175,10 @@ async def run(settings: Settings, stop: asyncio.Event) -> None:
         store = KnowledgeStore(pool, settings.embedding_dimensions)
         interactions = InteractionStore(pool)
         interactions.ensure_schema()
+        warn_if_index_stale(settings.knowledge_base_dir, store, embedder)
         graph = build_graph(
             retrieve=lambda q: store.search(embedder.embed_query(q), settings.retrieval_top_k),
-            generator=GeminiAnswerGenerator(settings.chat_model, settings.google_api_key),
+            generator=make_answer_generator(settings),
             score_threshold=settings.handoff_score_threshold,
         )
 

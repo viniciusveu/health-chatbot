@@ -1,10 +1,11 @@
 import os
 
 import pytest
+from psycopg import sql
 
 from assistant.knowledge.chunking import chunk_markdown
-from assistant.knowledge.ingest import ingest
-from assistant.knowledge.store import KnowledgeStore
+from assistant.knowledge.ingest import index_problem, ingest
+from assistant.knowledge.store import TABLE, KnowledgeStore
 from tests.fakes import FakeEmbedder
 
 pytestmark = pytest.mark.db
@@ -77,3 +78,12 @@ def test_ingested_chunks_are_visible_to_other_connections(store):
         assert len(other.fingerprints()) == 3
     finally:
         other.close()
+
+
+def test_a_missing_table_reads_as_never_ingested(store):
+    with store._pool.connection() as conn:
+        conn.execute(sql.SQL("DROP TABLE {}").format(sql.Identifier(TABLE)))
+
+    problem = index_problem(chunk_markdown(DOC, "clinica.md"), store, FakeEmbedder())
+
+    assert problem == "the knowledge base was never ingested"
