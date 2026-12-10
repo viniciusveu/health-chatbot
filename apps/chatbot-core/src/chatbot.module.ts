@@ -1,7 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ChatbotController } from './interfaces/controllers/chatbot.controller';
 import { ConfigModule } from '@nestjs/config';
-import { GenAIApi } from './infrastructure/providers/genai-api.provider';
+import { textGeneratorProvider } from './infrastructure/providers/text-generation/text-generator.provider';
 import { DatabaseModule } from '@app/database';
 import { QueueClientsEnum, QueuesEnum } from '@app/shared/enums';
 import { AppointmentRepository } from './infrastructure/repositories/appointment.repository';
@@ -57,7 +57,7 @@ const USE_CASES = [
   ],
   controllers: [ChatbotController],
   providers: [
-    GenAIApi,
+    textGeneratorProvider,
     AssistantGateway,
     IntegrationsGateway,
     AppointmentRepository,

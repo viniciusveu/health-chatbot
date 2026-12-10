@@ -3,7 +3,7 @@ import { AppointmentCreatedUseCase } from './appointment-created.use-case';
 import { AppointmentRepository } from '../../infrastructure/repositories/appointment.repository';
 import { LoggingService } from '@app/logging';
 import { QueueClient } from '@app/queue';
-import { GenAIApi } from '../../infrastructure/providers/genai-api.provider';
+import { TextGenerator } from '../ports/text-generator.port';
 import { EventDataDto, MessageDataDto } from '@app/shared/dtos';
 import { ContextOptions, InternalContextOptions } from '@app/shared/enums';
 
@@ -50,7 +50,7 @@ describe('AppointmentCreatedUseCase', () => {
           useValue: mockQueueClient,
         },
         {
-          provide: GenAIApi,
+          provide: TextGenerator,
           useValue: mockGenerativeAI,
         },
       ],

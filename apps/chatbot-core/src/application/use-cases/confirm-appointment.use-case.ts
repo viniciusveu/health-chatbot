@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { GenAIApi } from '../../infrastructure/providers/genai-api.provider';
+import { TextGenerator } from '../ports/text-generator.port';
 import { EventDataDto, MessageDataDto } from '@app/shared/dtos';
 import { InternalContextOptions } from '@app/shared/enums';
 import { AppointmentRepository } from '../../infrastructure/repositories/appointment.repository';
@@ -12,7 +12,7 @@ export class ConfirmAppointmentUseCase {
     private readonly appointmentRepository: AppointmentRepository,
     private readonly loggingService: LoggingService,
     private readonly queueClient: QueueClient,
-    private readonly generativeAI: GenAIApi,
+    private readonly generativeAI: TextGenerator,
   ) {}
 
   async execute(data: EventDataDto): Promise<void> {
