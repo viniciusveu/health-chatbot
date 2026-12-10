@@ -4,7 +4,8 @@ import { PrismaService } from '@app/database/prisma.service';
 /**
  * These check the statements each method sends. The statements themselves
  * were run against Postgres 16: two relays claiming 100 rows at once got 50
- * each, none twice.
+ * each, none twice, and a release or failure under an expired claim changed
+ * nothing.
  */
 function buildPrisma() {
   const prisma = {
@@ -33,15 +34,29 @@ describe('OutboxRepositoryPrisma', () => {
     const claimed = await repository.claimDue(20, 120_000);
 
     expect(claimed.map(({ id }) => id)).toEqual([1, 3]);
+    const [token] = new Set(claimed.map(({ leaseToken }) => leaseToken));
+    expect(token).toMatch(/^[0-9a-f-]{36}$/);
     const sql = sqlOf(prisma.$queryRaw);
     expect(sql).toContain(
-      'SET available_at = now() + make_interval(secs => ?)',
+      'SET available_at = now() + make_interval(secs => ?), lease_token = ?::uuid',
     );
     expect(sql).toContain(
       'WHERE published_at IS NULL AND available_at <= now()',
     );
     expect(sql).toContain('ORDER BY id LIMIT ? FOR UPDATE SKIP LOCKED');
-    expect(valuesOf(prisma.$queryRaw)).toEqual([120, 20]);
+    expect(valuesOf(prisma.$queryRaw)).toEqual([120, token, 20]);
+  });
+
+  it('gives every claim its own lease token', async () => {
+    const { prisma, repository } = buildPrisma();
+    prisma.$queryRaw.mockResolvedValue([
+      { id: 1, queue: 'q', pattern: 'p', payload: {}, attempts: 0 },
+    ]);
+
+    const [first] = await repository.claimDue(20, 120_000);
+    const [second] = await repository.claimDue(20, 120_000);
+
+    expect(first.leaseToken).not.toBe(second.leaseToken);
   });
 
   it('marks a message as published with the database clock', async () => {
@@ -61,13 +76,32 @@ describe('OutboxRepositoryPrisma', () => {
     prisma.$queryRaw.mockResolvedValue([{ available_at: retryAt }]);
 
     await expect(
-      repository.markFailed(7, 2_000, 'Error ECONNREFUSED'),
+      repository.markFailed(
+        { id: 7, leaseToken: 'lease-a' },
+        2_000,
+        'Error ECONNREFUSED',
+      ),
     ).resolves.toBe(retryAt);
 
     const sql = sqlOf(prisma.$queryRaw);
     expect(sql).toContain('attempts = attempts + 1');
     expect(sql).toContain('available_at = now() + make_interval(secs => ?)');
-    expect(valuesOf(prisma.$queryRaw)).toEqual([2, 'Error ECONNREFUSED', 7]);
+    expect(sql).toContain('WHERE id = ? AND lease_token = ?::uuid');
+    expect(valuesOf(prisma.$queryRaw)).toEqual([
+      2,
+      'Error ECONNREFUSED',
+      7,
+      'lease-a',
+    ]);
+  });
+
+  it('records nothing for a failure under a claim that was taken over', async () => {
+    const { prisma, repository } = buildPrisma();
+    prisma.$queryRaw.mockResolvedValue([]);
+
+    await expect(
+      repository.markFailed({ id: 7, leaseToken: 'expired' }, 2_000, 'Error'),
+    ).resolves.toBeUndefined();
   });
 
   it('releases only messages still unpublished, and skips an empty list', async () => {
@@ -76,11 +110,14 @@ describe('OutboxRepositoryPrisma', () => {
     await repository.release([]);
     expect(prisma.$executeRaw).not.toHaveBeenCalled();
 
-    await repository.release([2, 3]);
+    await repository.release([
+      { id: 2, leaseToken: 'lease-a' },
+      { id: 3, leaseToken: 'lease-a' },
+    ]);
     expect(sqlOf(prisma.$executeRaw)).toContain(
-      'SET available_at = now() WHERE id = ANY(?) AND published_at IS NULL',
+      'SET available_at = now() WHERE id = ANY(?) AND lease_token = ?::uuid AND published_at IS NULL',
     );
-    expect(valuesOf(prisma.$executeRaw)).toEqual([[2, 3]]);
+    expect(valuesOf(prisma.$executeRaw)).toEqual([[2, 3], 'lease-a']);
   });
 
   it('deletes messages published longer ago than the retention', async () => {

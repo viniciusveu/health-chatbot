@@ -18,7 +18,7 @@ export type OutboxClientFactory = (queue: string) => ClientProxy;
 export const OUTBOX_CLIENT_FACTORY = 'OUTBOX_CLIENT_FACTORY';
 
 export const OUTBOX_RELAY = {
-  /** Messages per transaction */
+  /** Messages claimed at a time */
   batchSize: 20,
   /** Pause between passes when nothing nudged the relay */
   pollIntervalMs: 500,
@@ -127,7 +127,11 @@ export class OutboxRelay implements OnApplicationBootstrap, OnModuleDestroy {
       let batch: { claimed: number; completed: boolean };
       do {
         batch = await this.relayBatch();
-      } while (batch.completed && batch.claimed === OUTBOX_RELAY.batchSize);
+      } while (
+        batch.completed &&
+        batch.claimed === OUTBOX_RELAY.batchSize &&
+        !this.shuttingDown
+      );
 
       await this.cleanUpIfDue();
     } catch (error) {
@@ -139,44 +143,68 @@ export class OutboxRelay implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   /**
-   * Claims a batch and publishes it in order. Stops at the first failure:
-   * the broker is most likely down, and the next messages would only wait
-   * for the same timeout. Messages it did not get to are released.
+   * Claims a batch and publishes it in order. Stops at the first failed
+   * publish: the broker is most likely down, and the next messages would
+   * only wait for the same timeout.
    */
   private async relayBatch(): Promise<{ claimed: number; completed: boolean }> {
     const due = await this.outbox.claimDue(
       OUTBOX_RELAY.batchSize,
       OUTBOX_RELAY.leaseMs,
     );
+    // The first message not attempted yet
+    let next = 0;
 
-    for (const [index, message] of due.entries()) {
-      if (this.shuttingDown) {
-        await this.outbox.release(due.slice(index).map(({ id }) => id));
-        return { claimed: due.length, completed: false };
+    try {
+      for (; next < due.length; next++) {
+        if (this.shuttingDown) {
+          return { claimed: due.length, completed: false };
+        }
+        const message = due[next];
+
+        try {
+          await this.publish(message);
+        } catch (error) {
+          next++;
+          await this.recordFailure(message, error);
+          return { claimed: due.length, completed: false };
+        }
+        await this.outbox.markPublished(message.id);
       }
-
-      try {
-        await this.publish(message);
-      } catch (error) {
-        const attempt = message.attempts + 1;
-        const retryAt = await this.outbox.markFailed(
-          message.id,
-          outboxRetryDelayMs(attempt),
-          describeError(error),
-        );
-        await this.outbox.release(due.slice(index + 1).map(({ id }) => id));
-        // The payload is left out: it carries patients' data.
-        this.logger.warn(
-          `Outbox message ${message.id} ("${message.pattern}" to ${message.queue}) ` +
-            `not published, attempt ${attempt}, ` +
-            `next at ${retryAt?.toISOString()} (${describeError(error)})`,
-        );
-        return { claimed: due.length, completed: false };
+      return { claimed: due.length, completed: true };
+    } finally {
+      // Whatever stopped the batch (a failed publish, shutdown, or the
+      // database failing in between), the messages it did not get to are
+      // due again now instead of when the lease ends.
+      if (next < due.length) {
+        await this.outbox.release(due.slice(next)).catch((error) => {
+          this.logger.warn(
+            `Releasing ${due.length - next} outbox messages failed (${describeError(error)}); they are due again when their lease ends`,
+          );
+        });
       }
-
-      await this.outbox.markPublished(message.id);
     }
-    return { claimed: due.length, completed: true };
+  }
+
+  private async recordFailure(
+    message: PendingOutboxMessage,
+    error: unknown,
+  ): Promise<void> {
+    const attempt = message.attempts + 1;
+    const retryAt = await this.outbox.markFailed(
+      message,
+      outboxRetryDelayMs(attempt),
+      describeError(error),
+    );
+    // The payload is left out: it carries patients' data.
+    this.logger.warn(
+      `Outbox message ${message.id} ("${message.pattern}" to ${message.queue}) ` +
+        `not published, attempt ${attempt}, ` +
+        (retryAt
+          ? `next at ${retryAt.toISOString()}`
+          : 'its lease had already ended') +
+        ` (${describeError(error)})`,
+    );
   }
 
   private schedule(delayMs: number): void {

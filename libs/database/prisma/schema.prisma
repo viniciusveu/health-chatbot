@@ -141,12 +141,16 @@ model OutboxMessage {
   /// timestamptz: the relay compares these with now(), which must not
   /// depend on the session's time zone
   createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  /// Not before this time: pushed forward after each failed attempt
+  /// Not due before this time: pushed forward by a claim (the lease) and
+  /// after each failed attempt
   availableAt DateTime  @default(now()) @map("available_at") @db.Timestamptz(3)
   publishedAt DateTime? @map("published_at") @db.Timestamptz(3)
   attempts    Int       @default(0)
   /// The last failure, by error class and code only (no payload data)
   lastError   String?   @map("last_error")
+  /// The relay's current claim. A relay whose lease ran out cannot release
+  /// or reschedule a message another relay claimed since.
+  leaseToken  String?   @map("lease_token") @db.Uuid
 
   @@index([publishedAt, availableAt])
 }

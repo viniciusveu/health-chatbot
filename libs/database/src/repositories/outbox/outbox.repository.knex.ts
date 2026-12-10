@@ -18,7 +18,7 @@ export class OutboxRepositoryKnex implements OutboxRepositoryInterface {
     return unsupported();
   }
 
-  markFailed(): Promise<Date> {
+  markFailed(): Promise<Date | undefined> {
     return unsupported();
   }
 

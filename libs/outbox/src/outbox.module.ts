@@ -16,8 +16,8 @@ const rabbitMqClientFor: OutboxClientFactory = (queue) =>
 
 /**
  * Runs the outbox relay in the app that imports it. Every relay can publish
- * every row, and rows are locked while a relay works on them, so several
- * apps or replicas can run one at the same time.
+ * every row, and a relay leases the rows it claims (see claimDue), so
+ * several apps or replicas can run one at the same time.
  */
 @Module({
   imports: [DatabaseModule],

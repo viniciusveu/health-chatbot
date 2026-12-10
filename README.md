@@ -103,9 +103,10 @@ sequenceDiagram
 - Transactional outbox for incoming events. event-worker saves the event and its message for
   chatbot-core in one Postgres transaction, and a relay publishes it to RabbitMQ. A webhook is
   accepted even while the broker is down, and its message goes out once the broker is back.
-  The relay locks rows with `FOR UPDATE SKIP LOCKED`, so several replicas can run it, and
-  retries with exponential backoff. Delivery is at least once, so chatbot-core claims each
-  event with a conditional update and skips a second copy.
+  The relay claims a batch with `FOR UPDATE SKIP LOCKED` and a lease, then publishes outside
+  any transaction, so several replicas can run it; a failed publish is retried with exponential
+  backoff. Delivery is at least once, so chatbot-core claims each event with a conditional
+  update and skips a second copy.
 - Twilio sends are retried with exponential backoff and full jitter, but only on errors where
   the message certainly was not sent (429, 503, connection refused). The Messages API has no
   idempotency key, so a blind retry could text a patient twice.
@@ -214,7 +215,7 @@ docs/               integration guides
   outbox. chatbot-core (outgoing messages, the rating for HubSpot) and message-worker (incoming
   WhatsApp) still publish right after writing to the database, so a broker outage between those
   two steps loses that message: the HubSpot rating sync, for example, is only logged. They are
-  next. The outbox needs `DB_TYPE=prisma`.
+  next. The outbox needs `DB_TYPE=prisma`: with Knex, event-worker does not start.
 - **Most Nest consumers auto-acknowledge** (Nest's RabbitMQ default), and their messages
   expire after 120 s without a dead-letter consumer, so a long outage of a Nest service drops
   what was waiting for it. The Python assistant and the HubSpot write-back already use manual

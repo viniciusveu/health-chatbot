@@ -22,6 +22,7 @@ const message = (
   pattern: 'appointment-created',
   payload: { eventId: id, contact: '5511999990000' },
   attempts: 0,
+  leaseToken: 'lease-1',
 });
 
 /** An outbox that hands out `batches`, one per claim. */
@@ -138,14 +139,68 @@ describe('OutboxRelay', () => {
       await relay.runPass();
 
       expect(outbox.markPublished.mock.calls).toEqual([[1]]);
-      expect(outbox.markFailed).toHaveBeenCalledWith(2, 1_000, 'Error');
-      expect(outbox.release).toHaveBeenCalledWith([3]);
+      expect(outbox.markFailed).toHaveBeenCalledWith(
+        message(2),
+        1_000,
+        'Error',
+      );
+      expect(outbox.release).toHaveBeenCalledWith([message(3)]);
       expect(outbox.claimDue).toHaveBeenCalledTimes(1);
       const logged = warn.mock.calls.flat().join('\n');
       expect(logged).toContain(
         'Outbox message 2 ("appointment-created" to chatbot_queue) not published, attempt 1, next at 2026-12-10T12:00:01.000Z (Error)',
       );
       expect(logged).not.toContain('5511999990000');
+    });
+
+    it('says so when the claim had expired before the failure was recorded', async () => {
+      const outbox = buildOutbox([[message(1)]]);
+      outbox.markFailed.mockResolvedValue(undefined);
+      const failing = buildClient(
+        jest.fn().mockReturnValue(throwError(() => new Error('nack'))),
+      );
+      const { relay } = buildRelay(outbox, [failing]);
+
+      await relay.runPass();
+
+      expect(warn.mock.calls.flat().join('\n')).toContain(
+        'not published, attempt 1, its lease had already ended (Error)',
+      );
+    });
+
+    it('releases the rest of the batch when the database fails mid-batch', async () => {
+      const outbox = buildOutbox([[message(1), message(2), message(3)]]);
+      outbox.markPublished.mockRejectedValueOnce(new Error('ECONNRESET'));
+      const { relay } = buildRelay(outbox, [buildClient()]);
+
+      await relay.runPass();
+
+      // Message 1 went out but is not marked: it is published again
+      // (consumers skip the copy) instead of waiting for the lease.
+      expect(outbox.release).toHaveBeenCalledWith([
+        message(1),
+        message(2),
+        message(3),
+      ]);
+      expect(error).toHaveBeenCalledWith(
+        expect.stringContaining('Outbox pass failed'),
+        expect.any(String),
+      );
+    });
+
+    it('logs a release that fails, leaving the messages to their lease', async () => {
+      const outbox = buildOutbox([[message(1), message(2)]]);
+      outbox.release.mockRejectedValueOnce(new Error('ECONNRESET'));
+      const failing = buildClient(
+        jest.fn().mockReturnValue(throwError(() => new Error('nack'))),
+      );
+      const { relay } = buildRelay(outbox, [failing]);
+
+      await relay.runPass();
+
+      expect(warn.mock.calls.flat().join('\n')).toContain(
+        'Releasing 1 outbox messages failed (Error); they are due again when their lease ends',
+      );
     });
 
     it('replaces the client after a failed publish', async () => {
@@ -176,10 +231,11 @@ describe('OutboxRelay', () => {
 
       // rxjs names its TimeoutError class TimeoutErrorImpl.
       expect(outbox.markFailed).toHaveBeenCalledWith(
-        1,
+        message(1),
         1_000,
         'TimeoutErrorImpl',
       );
+      expect(outbox.release).not.toHaveBeenCalled();
       expect(stuck.close).toHaveBeenCalled();
     });
 
@@ -249,8 +305,36 @@ describe('OutboxRelay', () => {
       await shutdown;
 
       expect(outbox.markPublished.mock.calls).toEqual([[1]]);
-      expect(outbox.release).toHaveBeenCalledWith([2, 3]);
+      expect(outbox.release).toHaveBeenCalledWith([message(2), message(3)]);
       expect(slow.emit).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not claim another batch once shutdown has started', async () => {
+      jest.useFakeTimers();
+      const full = Array.from({ length: OUTBOX_RELAY.batchSize }, (_, i) =>
+        message(i + 1),
+      );
+      const outbox = buildOutbox([full, [message(99)]]);
+      // The last message of the batch is still being published...
+      const confirmation = new Subject<void>();
+      const emit = jest.fn((_pattern, payload: { eventId: number }) =>
+        payload.eventId === OUTBOX_RELAY.batchSize
+          ? confirmation
+          : of(undefined),
+      );
+      const { relay } = buildRelay(outbox, [buildClient(emit)]);
+      relay.onApplicationBootstrap();
+      await jest.advanceTimersByTimeAsync(0);
+
+      // ...when shutdown starts.
+      const shutdown = relay.onModuleDestroy();
+      confirmation.complete();
+      await shutdown;
+
+      expect(outbox.markPublished).toHaveBeenCalledTimes(
+        OUTBOX_RELAY.batchSize,
+      );
+      expect(outbox.claimDue).toHaveBeenCalledTimes(1);
     });
 
     it('runs a pass right away when nudged', async () => {

@@ -7,11 +7,21 @@ export interface OutboxMessageInput {
   payload: Record<string, unknown>;
 }
 
+/** A message a relay claimed and is about to publish. */
 export interface PendingOutboxMessage extends OutboxMessageInput {
   id: number;
   /** Failed attempts so far */
   attempts: number;
+  /**
+   * Identifies the claim. Rescheduling or releasing the message only works
+   * while it is still this claim, so a relay whose lease ran out cannot
+   * undo the claim of the relay that took the message over.
+   */
+  leaseToken: string;
 }
+
+/** The fields that identify a message and its claim */
+export type ClaimedMessage = Pick<PendingOutboxMessage, 'id' | 'leaseToken'>;
 
 /**
  * Times are computed by Postgres (now()), never by the app's clock, so a
@@ -28,16 +38,24 @@ export interface OutboxRepositoryInterface {
    */
   claimDue(limit: number, leaseMs: number): Promise<PendingOutboxMessage[]>;
 
+  /**
+   * Records the publish. Not tied to the claim: the message did go out,
+   * even if a late relay reports it.
+   */
   markPublished(id: number): Promise<void>;
 
   /**
    * Records a failed attempt and its error; the message is due again in
-   * `retryInMs`. Returns when.
+   * `retryInMs`. Returns when, or undefined if the claim was lost.
    */
-  markFailed(id: number, retryInMs: number, lastError: string): Promise<Date>;
+  markFailed(
+    message: ClaimedMessage,
+    retryInMs: number,
+    lastError: string,
+  ): Promise<Date | undefined>;
 
-  /** Ends the lease of claimed messages that were not attempted. */
-  release(ids: number[]): Promise<void>;
+  /** Makes claimed messages that were not attempted due again now. */
+  release(messages: ClaimedMessage[]): Promise<void>;
 
   /** Deletes messages published more than `ageMs` ago; returns how many. */
   deletePublishedOlderThan(ageMs: number): Promise<number>;
