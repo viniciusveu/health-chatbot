@@ -29,7 +29,6 @@ describe('AnthropicTextGenerator', () => {
     expect(create).toHaveBeenCalledWith({
       model: 'claude-opus-5-5',
       max_tokens: 16_000,
-      output_config: { effort: 'medium' },
       betas: ['server-side-fallback-2026-07-01'],
       fallbacks: 'default',
       messages: [{ role: 'user', content: 'Escreva uma mensagem' }],
@@ -64,17 +63,41 @@ describe('AnthropicTextGenerator', () => {
     ).rejects.toThrow('stopped early (max_tokens)');
   });
 
-  it('fails when the whole fallback chain declined', async () => {
+  it('fails when the whole fallback chain declined, with the category', async () => {
     const { client: fake } = client(
-      message({ stop_reason: 'refusal', content: [] }),
+      message({
+        stop_reason: 'refusal',
+        stop_details: {
+          type: 'refusal',
+          category: 'general_harms',
+          recommended_model: 'claude-opus-4-8',
+        },
+        content: [],
+      }),
     );
 
     await expect(
       new AnthropicTextGenerator({ apiKey: 'k', client: fake }).generateContent(
         'p',
       ),
-    ).rejects.toThrow('declined to write the message');
+    ).rejects.toThrow(
+      'declined to write the message (category: general_harms, try claude-opus-4-8)',
+    );
   });
+
+  it.each(['pause_turn', 'model_context_window_exceeded'])(
+    'refuses partial text when the stop reason is %p',
+    async (stopReason) => {
+      const { client: fake } = client(message({ stop_reason: stopReason }));
+
+      await expect(
+        new AnthropicTextGenerator({
+          apiKey: 'k',
+          client: fake,
+        }).generateContent('p'),
+      ).rejects.toThrow(`stopped early (${stopReason})`);
+    },
+  );
 
   it('fails when there is no text block', async () => {
     const { client: fake } = client(

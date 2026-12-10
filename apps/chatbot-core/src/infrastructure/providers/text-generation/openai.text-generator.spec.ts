@@ -33,6 +33,7 @@ describe('OpenAITextGenerator', () => {
     expect(create).toHaveBeenCalledWith({
       model: 'gpt-6-luna',
       input: 'Escreva uma mensagem',
+      store: false,
     });
   });
 
@@ -49,6 +50,7 @@ describe('OpenAITextGenerator', () => {
     expect(create).toHaveBeenCalledWith({
       model: 'gpt-6.2-astra',
       input: 'p',
+      store: false,
       reasoning: { effort: 'low' },
     });
   });

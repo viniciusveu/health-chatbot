@@ -5,6 +5,7 @@ import { TextGenerator } from '../../../application/ports/text-generator.port';
 export const DEFAULT_OPENAI_MODEL = 'gpt-6-luna';
 export const OPENAI_REASONING_EFFORTS = [
   'none',
+  'minimal',
   'low',
   'medium',
   'high',
@@ -13,7 +14,8 @@ export const OPENAI_REASONING_EFFORTS = [
 ] as const;
 export type OpenAIReasoningEffort = (typeof OPENAI_REASONING_EFFORTS)[number];
 
-const REQUEST_TIMEOUT_MS = 60_000;
+/** Generous on purpose: each timeout is retried by the SDK and billed. */
+const REQUEST_TIMEOUT_MS = 180_000;
 
 export interface OpenAIOptions {
   apiKey: string;
@@ -47,6 +49,9 @@ export class OpenAITextGenerator extends TextGenerator {
     const response = await this.client.responses.create({
       model: this.model,
       input: prompt,
+      // Responses are stored for 30 days by default. The prompt holds the
+      // patient's name, age and appointment, and nothing here reads it back.
+      store: false,
       ...(this.reasoningEffort && {
         reasoning: { effort: this.reasoningEffort },
       }),
