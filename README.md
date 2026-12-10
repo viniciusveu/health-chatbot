@@ -172,7 +172,7 @@ Tests:
 
 ```bash
 npm ci && npx prisma generate
-npm run lint:check && npm run test:ci
+npm run lint:check && npm run typecheck && npm run test:ci
 
 cd apps/assistant && uv sync && uv run pytest    # see apps/assistant/README.md for integration tests
 ```
