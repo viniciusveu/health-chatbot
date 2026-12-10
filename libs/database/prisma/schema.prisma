@@ -72,6 +72,8 @@ model MessageLog {
   msgContent     String?      @map("msg_content")
   msgError       String?      @map("msg_error")
   contactInfo    String?      @map("contact_info")
+  /// Deduplicates retried deliveries (external events, Twilio webhooks)
+  idempotencyKey String?      @unique @map("idempotency_key")
   Appointment    Appointment? @relation(fields: [appointmentId], references: [id])
 }
 

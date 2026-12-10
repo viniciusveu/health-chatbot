@@ -31,6 +31,12 @@
       "@app/database/*": [
         "libs/database/src/*"
       ],
+      "@app/hubspot": [
+        "libs/hubspot/src"
+      ],
+      "@app/hubspot/*": [
+        "libs/hubspot/src/*"
+      ],
       "@app/logging": [
         "libs/logging/src"
       ],

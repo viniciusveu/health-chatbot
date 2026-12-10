@@ -17,6 +17,10 @@ export class MessageWorkerController {
   @Post('webhook')
   @UseGuards(TwilioSignatureGuard)
   async receiveMessage(@Body() data: ReceivedMessageDto): Promise<void> {
-    await this.messageWorkerService.receiveMessage(data.From, data.Body);
+    await this.messageWorkerService.receiveMessage(
+      data.From,
+      data.Body,
+      data.MessageSid,
+    );
   }
 }

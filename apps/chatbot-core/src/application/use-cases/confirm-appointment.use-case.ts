@@ -47,7 +47,7 @@ export class ConfirmAppointmentUseCase {
         msgContent: generatedMessage,
       });
 
-      this.queueClient.emit(
+      await this.queueClient.emit(
         InternalContextOptions.SEND_MESSAGE,
         new MessageDataDto(
           generatedMessage,
