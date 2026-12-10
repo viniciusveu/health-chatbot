@@ -14,7 +14,6 @@ const mockLoggingService = {
   messageSent: jest.fn(),
   messageReceived: jest.fn(),
   findByIdempotencyKey: jest.fn(),
-  claimSend: jest.fn(),
 };
 
 const mockOutboxRelay = {
@@ -52,7 +51,6 @@ describe('MessageWorkerService', () => {
   beforeEach(async () => {
     // Reset mocks before each test
     jest.clearAllMocks();
-    mockLoggingService.claimSend.mockResolvedValue(true);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -134,26 +132,6 @@ describe('MessageWorkerService', () => {
       );
       expect(loggedText()).not.toContain(testData.contact);
       expect(loggedText()).not.toContain(testData.message);
-    });
-
-    it('claims the send first, so a second copy of the message is skipped', async () => {
-      mockLoggingService.claimSend.mockResolvedValueOnce(false);
-
-      await service.sendMessage(testData);
-
-      expect(mockLoggingService.claimSend).toHaveBeenCalledWith(123);
-      expect(mockTwilioService.sendWhatsappMessage).not.toHaveBeenCalled();
-      expect(mockLoggingService.messageSent).not.toHaveBeenCalled();
-      expect(loggedText()).toContain(
-        'Event 123 was already sent, copy skipped',
-      );
-    });
-
-    it('skips a message without a valid eventId, without claiming anything', async () => {
-      await service.sendMessage({ ...testData, eventId: undefined });
-
-      expect(mockLoggingService.claimSend).not.toHaveBeenCalled();
-      expect(mockTwilioService.sendWhatsappMessage).not.toHaveBeenCalled();
     });
 
     it('does not record a sent message as failed when only the MessageLog update fails', async () => {

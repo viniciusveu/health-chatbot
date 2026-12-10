@@ -2,7 +2,7 @@ import { NestFactory } from '@nestjs/core';
 import { MessageWorkerModule } from './message-worker.module';
 import { MicroserviceOptions, Transport } from '@nestjs/microservices';
 import { QueuesEnum } from '@app/shared/enums';
-import { generateQueueOptions } from '@app/shared/helpers';
+import { consumerOptions } from '@app/rabbitmq';
 import { LoggingInterceptor } from '@app/logging/logging.interceptor';
 
 async function bootstrap() {
@@ -14,7 +14,8 @@ async function bootstrap() {
   app.connectMicroservice<MicroserviceOptions>(
     {
       transport: Transport.RMQ,
-      options: generateQueueOptions(QueuesEnum.MESSAGE_WORKER),
+      // Manual acks: see MessageWorkerController.sendMessage.
+      options: consumerOptions(QueuesEnum.MESSAGE_WORKER),
     },
     // The RabbitMQ handler gets the same global filter and interceptor as the
     // webhook; a hybrid app does not share them by default.

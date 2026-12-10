@@ -78,6 +78,8 @@ model MessageLog {
   contactInfo    String?      @map("contact_info")
   /// Deduplicates retried deliveries (external events, Twilio webhooks)
   idempotencyKey String?      @unique @map("idempotency_key")
+  /// Until when the consumer that claimed the row may work on it (see LoggingService.claimEvent)
+  claimedUntil   DateTime?    @map("claimed_until") @db.Timestamptz(3)
   Appointment    Appointment? @relation(fields: [appointmentId], references: [id])
 }
 

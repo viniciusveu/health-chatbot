@@ -108,6 +108,11 @@ sequenceDiagram
   publish is retried with exponential backoff. Delivery is at least once, so each consumer
   claims a message with a conditional update and skips a second copy: a patient never gets the
   same WhatsApp twice. The outbox needs `DB_TYPE=prisma`; with Knex the services do not start.
+- Manual acks and dead-letter queues. The Nest consumers ack a message only once it was
+  handled, so if a service dies halfway, RabbitMQ delivers the message again. A claim is a
+  2-minute lease: a copy that arrives while it runs is dead-lettered instead of dropped, and
+  once the lease has run out a replayed copy takes the message over. Messages that fail, have
+  no valid id or wait past the queue's TTL go to `<queue>.dlq`, which each service declares.
 - Twilio sends are retried with exponential backoff and full jitter, but only on errors where
   the message certainly was not sent (429, 503, connection refused). The Messages API has no
   idempotency key, so a blind retry could text a patient twice.
@@ -204,6 +209,7 @@ libs/
   hubspot/          HubSpot CRM client with retries
   logging/          message log and idempotency keys
   outbox/           relay that publishes the transactional outbox to RabbitMQ
+  rabbitmq/         manual acks and dead-letter queues for the Nest consumers
   shared/           DTOs, enums and helpers shared across services
 knowledge-base/     clinic documents the assistant answers from, plus the evaluation set
 docs/               integration guides
@@ -211,10 +217,8 @@ docs/               integration guides
 
 ## Known limitations and next steps
 
-- **Most Nest consumers auto-acknowledge** (Nest's RabbitMQ default), and their messages
-  expire after 120 s without a dead-letter consumer, so a long outage of a Nest service drops
-  what was waiting for it. The Python assistant and the HubSpot write-back already use manual
-  acks and longer-lived or handed-off dead letters; the other queues are the next step.
+- **Dead letters wait for an operator.** The Nest queues keep them in `<queue>.dlq`, but
+  there is no replay command yet; moving them back to their queue is the next step.
 - **Conversation state** is derived from the last outbound message. A dedicated conversation
   table would make multi-step flows explicit.
 - **Data protection.** Messages and assistant questions can contain health data (sensitive under

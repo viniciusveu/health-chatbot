@@ -14,9 +14,10 @@ function buildPrisma() {
     messageLog: {
       create: jest.fn().mockResolvedValue({ id: 40 }),
       update: jest.fn().mockResolvedValue({}),
-      updateMany: jest.fn(),
       findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn(),
     },
+    $executeRaw: jest.fn(),
   };
   return {
     tx,
@@ -119,40 +120,85 @@ describe('LoggingRepositoryPrisma', () => {
     });
   });
 
-  describe('updateIfStatus', () => {
-    it('updates only a row still in the given status', async () => {
+  describe('claim', () => {
+    /** The SQL text of the claim's UPDATE, with its parameters as $n */
+    const sqlOf = (call: unknown[]) =>
+      (call[0] as string[]).join('$').replace(/\s+/g, ' ');
+
+    it('claims the row with a lease computed by the database', async () => {
       const { prisma, repository } = buildPrisma();
-      prisma.messageLog.updateMany.mockResolvedValue({ count: 1 });
+      prisma.$executeRaw.mockResolvedValue(1);
 
       await expect(
-        repository.updateIfStatus(
+        repository.claim(
           7,
           { in: ['event_received'] },
-          { status: 'event_processing' },
+          'event_processing',
+          120_000,
         ),
-      ).resolves.toBe(true);
-      expect(prisma.messageLog.updateMany).toHaveBeenCalledWith({
-        where: { id: 7, status: { in: ['event_received'] } },
-        data: { status: 'event_processing' },
+      ).resolves.toBe('claimed');
+
+      const [call] = prisma.$executeRaw.mock.calls;
+      expect(sqlOf(call)).toContain(
+        'claimed_until = now() + make_interval(secs => $)',
+      );
+      // Takes over a claim whose lease ran out, or that had none.
+      expect(sqlOf(call)).toContain(
+        "COALESCE(claimed_until, '-infinity') < now()",
+      );
+      expect(call.slice(1)).toEqual(
+        expect.arrayContaining(['event_processing', 120, 7]),
+      );
+      expect(prisma.messageLog.findUnique).not.toHaveBeenCalled();
+    });
+
+    it('answers held while another consumer is in that status', async () => {
+      const { prisma, repository } = buildPrisma();
+      prisma.$executeRaw.mockResolvedValue(0);
+      prisma.messageLog.findUnique.mockResolvedValue({
+        status: 'message_sending',
       });
-    });
-
-    it('returns false when the row had already left that status', async () => {
-      const { prisma, repository } = buildPrisma();
-      prisma.messageLog.updateMany.mockResolvedValue({ count: 0 });
 
       await expect(
-        repository.updateIfStatus(7, { notIn: ['message_sent'] }, {}),
-      ).resolves.toBe(false);
+        repository.claim(
+          7,
+          { notIn: ['message_sending', 'message_sent'] },
+          'message_sending',
+          120_000,
+        ),
+      ).resolves.toBe('held');
     });
 
-    it('refuses a missing id instead of updating every row in that status', async () => {
+    it.each([[{ status: 'message_sent' }], [null]])(
+      'answers done when the row is past that step or missing (%p)',
+      async (row) => {
+        const { prisma, repository } = buildPrisma();
+        prisma.$executeRaw.mockResolvedValue(0);
+        prisma.messageLog.findUnique.mockResolvedValue(row);
+
+        await expect(
+          repository.claim(
+            7,
+            { notIn: ['message_sending', 'message_sent'] },
+            'message_sending',
+            120_000,
+          ),
+        ).resolves.toBe('done');
+      },
+    );
+
+    it('refuses a missing id', async () => {
       const { prisma, repository } = buildPrisma();
 
       await expect(
-        repository.updateIfStatus(undefined, { in: ['event_received'] }, {}),
+        repository.claim(
+          undefined,
+          { in: ['event_received'] },
+          'event_processing',
+          120_000,
+        ),
       ).rejects.toThrow('integer id');
-      expect(prisma.messageLog.updateMany).not.toHaveBeenCalled();
+      expect(prisma.$executeRaw).not.toHaveBeenCalled();
     });
   });
 

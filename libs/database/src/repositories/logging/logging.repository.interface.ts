@@ -1,22 +1,33 @@
 import { LogDto } from '@app/shared/dtos';
 import type { OutboxFor } from '../outbox/outbox.repository.interface';
 
-/** Which statuses a conditional update accepts the row in */
+/** Which statuses a claim accepts the row in */
 export type StatusCondition = { in: string[] } | { notIn: string[] };
+
+/**
+ * The outcome of a claim:
+ * - `claimed`: this consumer now holds the row, until the lease runs out;
+ * - `held`: another consumer holds it and its lease is still running (it is
+ *   working on the row, or died doing so);
+ * - `done`: the row is past this step, or does not exist.
+ */
+export type ClaimResult = 'claimed' | 'held' | 'done';
 
 export interface LoggingRepositoryInterface {
   create(data: Partial<LogDto>, outbox?: OutboxFor): Promise<number>;
   update(id: number, data: Partial<LogDto>, outbox?: OutboxFor): Promise<void>;
   /**
-   * Updates the row only while its status meets `status`, in a single
-   * statement, and says whether it did. Two concurrent callers never both
-   * get true, which makes it a claim on the row.
+   * Moves the row to status `to` for `leaseMs`, in a single statement, while
+   * its status meets `from`. It also takes over a row already in `to` whose
+   * lease ran out: the consumer that claimed it died. Two concurrent callers
+   * never both get `claimed`. Times come from the database's clock.
    */
-  updateIfStatus(
+  claim(
     id: number,
-    status: StatusCondition,
-    data: Partial<LogDto>,
-  ): Promise<boolean>;
+    from: StatusCondition,
+    to: string,
+    leaseMs: number,
+  ): Promise<ClaimResult>;
   findByContactInfo(contactInfo: string): Promise<LogDto[]>;
   findByIdempotencyKey(idempotencyKey: string): Promise<LogDto | null>;
 }

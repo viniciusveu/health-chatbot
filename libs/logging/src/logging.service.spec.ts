@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { LoggingService } from './logging.service';
+import { CLAIM_LEASE_MS, LoggingService } from './logging.service';
 import { LoggingRepository } from './logging.repository';
 import { LogDto } from '@app/shared/dtos';
 import { LogType, LogStatus, ContextOptions } from '@app/shared/enums';
@@ -15,7 +15,7 @@ describe('LoggingService', () => {
     mockLoggingRepository = {
       create: jest.fn(),
       update: jest.fn(),
-      updateIfStatus: jest.fn(),
+      claim: jest.fn(),
       findByIdempotencyKey: jest.fn(),
     };
 
@@ -118,31 +118,29 @@ describe('LoggingService', () => {
   });
 
   describe('claimMessage', () => {
-    it('moves a patient message from received to processing, only if still received', async () => {
-      (mockLoggingRepository.updateIfStatus as jest.Mock).mockResolvedValue(
-        true,
-      );
+    it('moves a patient message from received to processing, with a lease', async () => {
+      (mockLoggingRepository.claim as jest.Mock).mockResolvedValue('claimed');
 
-      await expect(service.claimMessage(8)).resolves.toBe(true);
-      expect(mockLoggingRepository.updateIfStatus).toHaveBeenCalledWith(
+      await expect(service.claimMessage(8)).resolves.toBe('claimed');
+      expect(mockLoggingRepository.claim).toHaveBeenCalledWith(
         8,
         { in: [LogStatus.MESSAGE_RECEIVED] },
-        { status: LogStatus.MESSAGE_PROCESSING },
+        LogStatus.MESSAGE_PROCESSING,
+        CLAIM_LEASE_MS,
       );
     });
   });
 
   describe('claimSend', () => {
-    it('claims a send from any status before sending', async () => {
-      (mockLoggingRepository.updateIfStatus as jest.Mock).mockResolvedValue(
-        false,
-      );
+    it('claims a send from any status before sending, with a lease', async () => {
+      (mockLoggingRepository.claim as jest.Mock).mockResolvedValue('done');
 
-      await expect(service.claimSend(9)).resolves.toBe(false);
-      expect(mockLoggingRepository.updateIfStatus).toHaveBeenCalledWith(
+      await expect(service.claimSend(9)).resolves.toBe('done');
+      expect(mockLoggingRepository.claim).toHaveBeenCalledWith(
         9,
         { notIn: [LogStatus.MESSAGE_SENDING, LogStatus.MESSAGE_SENT] },
-        { status: LogStatus.MESSAGE_SENDING },
+        LogStatus.MESSAGE_SENDING,
+        CLAIM_LEASE_MS,
       );
     });
   });
@@ -183,25 +181,22 @@ describe('LoggingService', () => {
   });
 
   describe('claimEvent', () => {
-    it('moves the event from received to processing, only if still received', async () => {
-      (mockLoggingRepository.updateIfStatus as jest.Mock).mockResolvedValue(
-        true,
-      );
+    it('moves the event from received to processing, with a lease', async () => {
+      (mockLoggingRepository.claim as jest.Mock).mockResolvedValue('claimed');
 
-      await expect(service.claimEvent(7)).resolves.toBe(true);
-      expect(mockLoggingRepository.updateIfStatus).toHaveBeenCalledWith(
+      await expect(service.claimEvent(7)).resolves.toBe('claimed');
+      expect(mockLoggingRepository.claim).toHaveBeenCalledWith(
         7,
         { in: [LogStatus.EVENT_RECEIVED] },
-        { status: LogStatus.EVENT_PROCESSING },
+        LogStatus.EVENT_PROCESSING,
+        CLAIM_LEASE_MS,
       );
     });
 
-    it('refuses an event that was already claimed', async () => {
-      (mockLoggingRepository.updateIfStatus as jest.Mock).mockResolvedValue(
-        false,
-      );
+    it('passes on that another consumer holds the event', async () => {
+      (mockLoggingRepository.claim as jest.Mock).mockResolvedValue('held');
 
-      await expect(service.claimEvent(7)).resolves.toBe(false);
+      await expect(service.claimEvent(7)).resolves.toBe('held');
     });
   });
 

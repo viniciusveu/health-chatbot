@@ -5,6 +5,7 @@ import request from 'supertest';
 import { getExpectedTwilioSignature } from 'twilio';
 import { MessageWorkerController } from './message-worker.controller';
 import { MessageWorkerService } from './message-worker.service';
+import { LoggingService } from '@app/logging';
 
 const AUTH_TOKEN = 'test-auth-token';
 const HOST = 'chatbot.test';
@@ -32,7 +33,11 @@ describe('POST /messages/webhook (Twilio signature)', () => {
         }),
       ],
       controllers: [MessageWorkerController],
-      providers: [{ provide: MessageWorkerService, useValue: mockService }],
+      providers: [
+        { provide: MessageWorkerService, useValue: mockService },
+        // Used by the RabbitMQ handler only.
+        { provide: LoggingService, useValue: {} },
+      ],
     }).compile();
 
     app = moduleRef.createNestApplication({ logger: false });

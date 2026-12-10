@@ -2,7 +2,15 @@ import { Injectable } from '@nestjs/common';
 import { LoggingRepository } from './logging.repository';
 import { LogDto } from '@app/shared/dtos';
 import { LogType, LogStatus } from '@app/shared/enums';
-import type { OutboxFor } from '@app/database';
+import type { ClaimResult, OutboxFor } from '@app/database';
+
+/**
+ * How long a consumer may work on a message it claimed before a new copy
+ * can take it over. Far above the slowest handler (a Twilio send takes a
+ * few seconds), so a live consumer is never overtaken; also how long a
+ * message whose consumer died waits before it can be handled again.
+ */
+export const CLAIM_LEASE_MS = 2 * 60 * 1000;
 
 @Injectable()
 export class LoggingService {
@@ -63,37 +71,47 @@ export class LoggingService {
   /**
    * Claims a received event for processing. The outbox delivers at least
    * once, so the same event can arrive twice (say, the broker took a
-   * publish but its confirmation timed out). Only the first delivery gets
-   * true; the update is a single conditional statement, so two copies
-   * handled at the same time cannot both get it.
+   * publish but its confirmation timed out). Only one copy gets `claimed`;
+   * the claim is a single conditional statement, so two copies handled at
+   * the same time cannot both get it.
+   *
+   * The claim is a lease (CLAIM_LEASE_MS). If the consumer dies before
+   * finishing, RabbitMQ delivers the message again (manual acks), and once
+   * the lease has run out that copy takes the event over. Until then a copy
+   * gets `held`.
    */
-  async claimEvent(id: number): Promise<boolean> {
-    return this.loggingRepository.updateIfStatus(
+  async claimEvent(id: number): Promise<ClaimResult> {
+    return this.loggingRepository.claim(
       id,
       { in: [LogStatus.EVENT_RECEIVED] },
-      { status: LogStatus.EVENT_PROCESSING },
+      LogStatus.EVENT_PROCESSING,
+      CLAIM_LEASE_MS,
     );
   }
 
   /** Claims a patient's message for processing, as claimEvent does. */
-  async claimMessage(id: number): Promise<boolean> {
-    return this.loggingRepository.updateIfStatus(
+  async claimMessage(id: number): Promise<ClaimResult> {
+    return this.loggingRepository.claim(
       id,
       { in: [LogStatus.MESSAGE_RECEIVED] },
-      { status: LogStatus.MESSAGE_PROCESSING },
+      LogStatus.MESSAGE_PROCESSING,
+      CLAIM_LEASE_MS,
     );
   }
 
   /**
    * Claims the WhatsApp message of an event for sending. Any status before
    * sending qualifies (the message can come from an event, a reply or the
-   * assistant), so only a second copy loses.
+   * assistant), so only a second copy loses. A copy that takes over an
+   * expired lease sends again: the patient may get the message twice if the
+   * consumer died after Twilio accepted it, which beats never getting it.
    */
-  async claimSend(id: number): Promise<boolean> {
-    return this.loggingRepository.updateIfStatus(
+  async claimSend(id: number): Promise<ClaimResult> {
+    return this.loggingRepository.claim(
       id,
       { notIn: [LogStatus.MESSAGE_SENDING, LogStatus.MESSAGE_SENT] },
-      { status: LogStatus.MESSAGE_SENDING },
+      LogStatus.MESSAGE_SENDING,
+      CLAIM_LEASE_MS,
     );
   }
 

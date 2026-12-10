@@ -3,6 +3,7 @@ import { Ctx, EventPattern, Payload, RmqContext } from '@nestjs/microservices';
 import type { FeedbackReceivedDto } from '@app/shared/dtos';
 import { InternalContextOptions } from '@app/shared/enums';
 import { describeError } from '@app/shared/helpers';
+import { ack } from '@app/rabbitmq';
 import { HubSpotFeedbackSyncService } from './hubspot-feedback-sync.service';
 
 @Controller()
@@ -27,10 +28,7 @@ export class HubSpotFeedbackController {
     } finally {
       // The queue is consumed with manual acks (see main.ts). Acknowledging
       // only now lets the next event in once this one is finished.
-      const channel = context.getChannelRef() as {
-        ack(message: unknown): void;
-      };
-      channel.ack(context.getMessage());
+      ack(context);
     }
   }
 }

@@ -17,18 +17,8 @@ export class MessageWorkerService {
     private readonly configService: ConfigService,
   ) {}
 
+  /** Sends a message whose event the caller has claimed (claimSend). */
   async sendMessage(data: MessageDataDto): Promise<void> {
-    // The outbox delivers at least once, and a patient must not get the
-    // same WhatsApp twice: only the first copy is sent.
-    if (!Number.isInteger(data.eventId)) {
-      this.logger.warn('Message to send without a valid eventId, skipped');
-      return;
-    }
-    if (!(await this.loggingService.claimSend(data.eventId))) {
-      this.logger.warn(`Event ${data.eventId} was already sent, copy skipped`);
-      return;
-    }
-
     // The event id only: the payload holds the patient's number and message.
     this.logger.log(`Sending message for event ${data.eventId}`);
 

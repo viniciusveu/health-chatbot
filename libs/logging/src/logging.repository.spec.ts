@@ -13,7 +13,7 @@ describe('LoggingRepository', () => {
     mockLoggingRepository = {
       create: jest.fn(),
       update: jest.fn(),
-      updateIfStatus: jest.fn(),
+      claim: jest.fn(),
       findByContactInfo: jest.fn(),
       findByIdempotencyKey: jest.fn(),
     };
@@ -82,19 +82,23 @@ describe('LoggingRepository', () => {
     });
   });
 
-  describe('updateIfStatus', () => {
-    it('returns whether the repository updated the row', async () => {
-      (mockLoggingRepository.updateIfStatus as jest.Mock).mockResolvedValue(
-        true,
-      );
+  describe('claim', () => {
+    it('returns the outcome of the repository claim', async () => {
+      (mockLoggingRepository.claim as jest.Mock).mockResolvedValue('held');
 
       await expect(
-        repository.updateIfStatus(1, { in: ['event_received'] }, {}),
-      ).resolves.toBe(true);
-      expect(mockLoggingRepository.updateIfStatus).toHaveBeenCalledWith(
+        repository.claim(
+          1,
+          { in: ['event_received'] },
+          'event_processing',
+          1000,
+        ),
+      ).resolves.toBe('held');
+      expect(mockLoggingRepository.claim).toHaveBeenCalledWith(
         1,
         { in: ['event_received'] },
-        {},
+        'event_processing',
+        1000,
       );
     });
   });

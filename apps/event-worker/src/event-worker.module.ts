@@ -3,6 +3,8 @@ import { EventWorkerController } from './event-worker.controller';
 import { EventWorkerService } from './event-worker.service';
 import { ConfigModule } from '@nestjs/config';
 import { OutboxModule } from '@app/outbox';
+import { DeadLetterQueueModule } from '@app/rabbitmq';
+import { QueuesEnum } from '@app/shared/enums';
 import { APP_FILTER, APP_INTERCEPTOR } from '@nestjs/core';
 import { LoggingInterceptor } from '@app/logging/logging.interceptor';
 import { RedactedExceptionFilter } from '@app/logging/redacted-exception.filter';
@@ -23,6 +25,8 @@ import { HubSpotFeedbackSyncService } from './integrations/hubspot/hubspot-feedb
       envFilePath: ['.env', 'apps/event-worker/.env'],
     }),
     OutboxModule,
+    // Keeps the ratings that waited past the queue's TTL.
+    DeadLetterQueueModule.forQueue(QueuesEnum.INTEGRATIONS),
     HubSpotModule,
   ],
   controllers: [

@@ -1,4 +1,5 @@
 import type {
+  ClaimResult,
   LoggingRepositoryInterface,
   OutboxFor,
   StatusCondition,
@@ -25,13 +26,14 @@ export class LoggingRepository implements LoggingRepositoryInterface {
     return outbox ? repo.create(data, outbox) : repo.create(data);
   }
 
-  updateIfStatus(
+  claim(
     id: number,
-    status: StatusCondition,
-    data: Partial<LogDto>,
-  ): Promise<boolean> {
+    from: StatusCondition,
+    to: string,
+    leaseMs: number,
+  ): Promise<ClaimResult> {
     const repo = this.repositoryFactory.getLoggingRepository();
-    return repo.updateIfStatus(id, status, data);
+    return repo.claim(id, from, to, leaseMs);
   }
 
   findByContactInfo(contactInfo: string): Promise<LogDto[]> {
