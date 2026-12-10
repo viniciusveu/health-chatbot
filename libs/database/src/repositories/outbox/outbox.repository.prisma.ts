@@ -2,70 +2,62 @@ import { PrismaService } from '@app/database/prisma.service';
 import type {
   OutboxRepositoryInterface,
   PendingOutboxMessage,
-  RelayBatchResult,
 } from './outbox.repository.interface';
-
-/**
- * Upper bound for one batch. Publishes are fast (the broker confirms in
- * milliseconds) and the first failure ends the batch, so a batch normally
- * takes far less; Prisma's default of 5 s would leave no room for a single
- * publish that times out.
- */
-const BATCH_TRANSACTION_TIMEOUT_MS = 30_000;
 
 export class OutboxRepositoryPrisma implements OutboxRepositoryInterface {
   constructor(private readonly prisma: PrismaService) {}
 
-  relayBatch(
+  async claimDue(
     limit: number,
-    publish: (message: PendingOutboxMessage) => Promise<void>,
-    retryDelayMs: (attempts: number) => number,
-    describeFailure: (error: unknown) => string,
-  ): Promise<RelayBatchResult> {
-    return this.prisma.$transaction(
-      async (tx) => {
-        const due = await tx.$queryRaw<PendingOutboxMessage[]>`
-          SELECT id, queue, pattern, payload, attempts
-          FROM "OutboxMessage"
-          WHERE published_at IS NULL AND available_at <= now()
-          ORDER BY id
-          LIMIT ${limit}
-          FOR UPDATE SKIP LOCKED`;
-
-        let published = 0;
-        for (const message of due) {
-          try {
-            await publish(message);
-          } catch (error) {
-            const attempts = message.attempts + 1;
-            const retryAt = new Date(Date.now() + retryDelayMs(attempts));
-            await tx.outboxMessage.update({
-              where: { id: message.id },
-              data: {
-                attempts,
-                availableAt: retryAt,
-                lastError: describeFailure(error),
-              },
-            });
-            return { published, failed: { message, error, retryAt } };
-          }
-
-          await tx.outboxMessage.update({
-            where: { id: message.id },
-            data: { publishedAt: new Date() },
-          });
-          published++;
-        }
-        return { published };
-      },
-      { timeout: BATCH_TRANSACTION_TIMEOUT_MS },
-    );
+    leaseMs: number,
+  ): Promise<PendingOutboxMessage[]> {
+    const claimed = await this.prisma.$queryRaw<PendingOutboxMessage[]>`
+      UPDATE "OutboxMessage"
+      SET available_at = now() + make_interval(secs => ${leaseMs / 1000})
+      WHERE id IN (
+        SELECT id FROM "OutboxMessage"
+        WHERE published_at IS NULL AND available_at <= now()
+        ORDER BY id
+        LIMIT ${limit}
+        FOR UPDATE SKIP LOCKED
+      )
+      RETURNING id, queue, pattern, payload, attempts`;
+    // RETURNING does not keep the subquery's order.
+    return claimed.sort((a, b) => a.id - b.id);
   }
 
-  async deletePublishedBefore(date: Date): Promise<number> {
-    const { count } = await this.prisma.outboxMessage.deleteMany({
-      where: { publishedAt: { lt: date } },
-    });
-    return count;
+  async markPublished(id: number): Promise<void> {
+    await this.prisma.$executeRaw`
+      UPDATE "OutboxMessage" SET published_at = now() WHERE id = ${id}`;
+  }
+
+  async markFailed(
+    id: number,
+    retryInMs: number,
+    lastError: string,
+  ): Promise<Date> {
+    const [row] = await this.prisma.$queryRaw<{ available_at: Date }[]>`
+      UPDATE "OutboxMessage"
+      SET attempts = attempts + 1,
+          available_at = now() + make_interval(secs => ${retryInMs / 1000}),
+          last_error = ${lastError}
+      WHERE id = ${id}
+      RETURNING available_at`;
+    return row?.available_at;
+  }
+
+  async release(ids: number[]): Promise<void> {
+    if (ids.length === 0) {
+      return;
+    }
+    await this.prisma.$executeRaw`
+      UPDATE "OutboxMessage" SET available_at = now()
+      WHERE id = ANY(${ids}) AND published_at IS NULL`;
+  }
+
+  async deletePublishedOlderThan(ageMs: number): Promise<number> {
+    return this.prisma.$executeRaw`
+      DELETE FROM "OutboxMessage"
+      WHERE published_at < now() - make_interval(secs => ${ageMs / 1000})`;
   }
 }

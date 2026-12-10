@@ -13,27 +13,32 @@ export interface PendingOutboxMessage extends OutboxMessageInput {
   attempts: number;
 }
 
-export interface RelayBatchResult {
-  published: number;
-  /** The message whose publish failed, which ended the batch */
-  failed?: { message: PendingOutboxMessage; error: unknown; retryAt: Date };
-}
-
+/**
+ * Times are computed by Postgres (now()), never by the app's clock, so a
+ * server whose clock drifts cannot shorten or stretch a backoff.
+ */
 export interface OutboxRepositoryInterface {
   /**
-   * Publishes up to `limit` due messages in id order and records each
-   * outcome. The rows stay locked (FOR UPDATE SKIP LOCKED) until the batch
-   * ends, so relays in several replicas never publish the same row at the
-   * same time. The first failure ends the batch: the broker is most likely
-   * down, and the next messages would only wait for the same timeout.
+   * Claims up to `limit` due messages, oldest first, in one short statement:
+   * their available_at moves `leaseMs` ahead, so no other relay sees them as
+   * due while this one publishes them, and the publish runs outside any
+   * transaction. Rows another relay is claiming at the same moment are
+   * skipped (FOR UPDATE SKIP LOCKED). If the relay dies, its messages are
+   * due again when the lease ends.
    */
-  relayBatch(
-    limit: number,
-    publish: (message: PendingOutboxMessage) => Promise<void>,
-    retryDelayMs: (attempts: number) => number,
-    describeFailure: (error: unknown) => string,
-  ): Promise<RelayBatchResult>;
+  claimDue(limit: number, leaseMs: number): Promise<PendingOutboxMessage[]>;
 
-  /** Deletes messages published before `date`; returns how many. */
-  deletePublishedBefore(date: Date): Promise<number>;
+  markPublished(id: number): Promise<void>;
+
+  /**
+   * Records a failed attempt and its error; the message is due again in
+   * `retryInMs`. Returns when.
+   */
+  markFailed(id: number, retryInMs: number, lastError: string): Promise<Date>;
+
+  /** Ends the lease of claimed messages that were not attempted. */
+  release(ids: number[]): Promise<void>;
+
+  /** Deletes messages published more than `ageMs` ago; returns how many. */
+  deletePublishedOlderThan(ageMs: number): Promise<number>;
 }

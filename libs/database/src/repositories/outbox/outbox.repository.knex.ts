@@ -1,18 +1,32 @@
 import type {
   OutboxRepositoryInterface,
-  RelayBatchResult,
+  PendingOutboxMessage,
 } from './outbox.repository.interface';
 
 /** The outbox and its relay need DB_TYPE=prisma (see the README). */
 export const OUTBOX_NEEDS_PRISMA =
   'The transactional outbox is implemented for DB_TYPE=prisma only.';
 
+const unsupported = () => Promise.reject(new Error(OUTBOX_NEEDS_PRISMA));
+
 export class OutboxRepositoryKnex implements OutboxRepositoryInterface {
-  relayBatch(): Promise<RelayBatchResult> {
-    return Promise.reject(new Error(OUTBOX_NEEDS_PRISMA));
+  claimDue(): Promise<PendingOutboxMessage[]> {
+    return unsupported();
   }
 
-  deletePublishedBefore(): Promise<number> {
-    return Promise.reject(new Error(OUTBOX_NEEDS_PRISMA));
+  markPublished(): Promise<void> {
+    return unsupported();
+  }
+
+  markFailed(): Promise<Date> {
+    return unsupported();
+  }
+
+  release(): Promise<void> {
+    return unsupported();
+  }
+
+  deletePublishedOlderThan(): Promise<number> {
+    return unsupported();
   }
 }

@@ -1,6 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
-import { NEVER, of, throwError } from 'rxjs';
+import { NEVER, Subject, of, throwError } from 'rxjs';
 import type {
   OutboxRepositoryInterface,
   PendingOutboxMessage,
@@ -24,29 +24,17 @@ const message = (
   attempts: 0,
 });
 
-/**
- * An outbox that hands out `batches` one per relayBatch call and, like the
- * real one, stops a batch at the first failed publish.
- */
+/** An outbox that hands out `batches`, one per claim. */
 function buildOutbox(batches: PendingOutboxMessage[][]) {
-  const outbox = {
-    relayBatch: jest.fn(async (_limit, publish, retryDelayMs) => {
-      const due = batches.shift() ?? [];
-      let published = 0;
-      for (const m of due) {
-        try {
-          await publish(m);
-        } catch (failure) {
-          const retryAt = new Date(Date.now() + retryDelayMs(m.attempts + 1));
-          return { published, failed: { message: m, error: failure, retryAt } };
-        }
-        published++;
-      }
-      return { published };
-    }),
-    deletePublishedBefore: jest.fn().mockResolvedValue(0),
-  };
-  return outbox as typeof outbox & OutboxRepositoryInterface;
+  return {
+    claimDue: jest.fn(async () => batches.shift() ?? []),
+    markPublished: jest.fn().mockResolvedValue(undefined),
+    markFailed: jest
+      .fn()
+      .mockResolvedValue(new Date('2026-12-10T12:00:01.000Z')),
+    release: jest.fn().mockResolvedValue(undefined),
+    deletePublishedOlderThan: jest.fn().mockResolvedValue(0),
+  } satisfies OutboxRepositoryInterface;
 }
 
 function buildClient(emit = jest.fn().mockReturnValue(of(undefined))) {
@@ -80,8 +68,22 @@ describe('OutboxRelay', () => {
     ]);
   });
 
+  it('leases a batch for longer than the slowest batch can take', () => {
+    expect(OUTBOX_RELAY.batchSize * OUTBOX_RELAY.publishTimeoutMs).toBeLessThan(
+      OUTBOX_RELAY.leaseMs,
+    );
+  });
+
+  it('refuses to start without Prisma, which the outbox needs', () => {
+    process.env.DB_TYPE = 'knex';
+
+    expect(() => buildRelay(buildOutbox([]), [])).toThrow(
+      'The outbox relay needs DB_TYPE=prisma (Postgres).',
+    );
+  });
+
   describe('runPass', () => {
-    it('publishes each message with its pattern, one client per queue', async () => {
+    it('claims a batch, publishes each message with its pattern and marks it', async () => {
       const outbox = buildOutbox([
         [message(1), message(2, 'integrations_queue'), message(3)],
       ]);
@@ -94,6 +96,10 @@ describe('OutboxRelay', () => {
 
       await relay.runPass();
 
+      expect(outbox.claimDue).toHaveBeenCalledWith(
+        OUTBOX_RELAY.batchSize,
+        OUTBOX_RELAY.leaseMs,
+      );
       expect(createClient.mock.calls).toEqual([
         ['chatbot_queue'],
         ['integrations_queue'],
@@ -104,6 +110,7 @@ describe('OutboxRelay', () => {
         message(1).payload,
       );
       expect(integrations.emit).toHaveBeenCalledTimes(1);
+      expect(outbox.markPublished.mock.calls).toEqual([[1], [2], [3]]);
     });
 
     it('keeps going while batches come back full', async () => {
@@ -115,11 +122,34 @@ describe('OutboxRelay', () => {
 
       await relay.runPass();
 
-      expect(outbox.relayBatch).toHaveBeenCalledTimes(2);
+      expect(outbox.claimDue).toHaveBeenCalledTimes(2);
     });
 
-    it('stops at a failed publish, logs it without the payload and drops the client', async () => {
-      const outbox = buildOutbox([[message(1), message(2)], [message(2)]]);
+    it('stops at a failed publish, schedules a retry and releases the rest', async () => {
+      const outbox = buildOutbox([[message(1), message(2), message(3)]]);
+      const failing = buildClient(
+        jest
+          .fn()
+          .mockReturnValueOnce(of(undefined))
+          .mockReturnValueOnce(throwError(() => new Error('nack'))),
+      );
+      const { relay } = buildRelay(outbox, [failing]);
+
+      await relay.runPass();
+
+      expect(outbox.markPublished.mock.calls).toEqual([[1]]);
+      expect(outbox.markFailed).toHaveBeenCalledWith(2, 1_000, 'Error');
+      expect(outbox.release).toHaveBeenCalledWith([3]);
+      expect(outbox.claimDue).toHaveBeenCalledTimes(1);
+      const logged = warn.mock.calls.flat().join('\n');
+      expect(logged).toContain(
+        'Outbox message 2 ("appointment-created" to chatbot_queue) not published, attempt 1, next at 2026-12-10T12:00:01.000Z (Error)',
+      );
+      expect(logged).not.toContain('5511999990000');
+    });
+
+    it('replaces the client after a failed publish', async () => {
+      const outbox = buildOutbox([[message(1)], [message(1)]]);
       const failing = buildClient(
         jest.fn().mockReturnValue(throwError(() => new Error('nack'))),
       );
@@ -127,16 +157,8 @@ describe('OutboxRelay', () => {
       const { relay, createClient } = buildRelay(outbox, [failing, fresh]);
 
       await relay.runPass();
-
-      expect(outbox.relayBatch).toHaveBeenCalledTimes(1);
       expect(failing.close).toHaveBeenCalled();
-      const logged = warn.mock.calls.flat().join('\n');
-      expect(logged).toContain(
-        'Outbox message 1 ("appointment-created" to chatbot_queue) not published, attempt 1',
-      );
-      expect(logged).not.toContain('5511999990000');
 
-      // The retry gets a new client.
       await relay.runPass();
       expect(createClient).toHaveBeenCalledTimes(2);
       expect(fresh.emit).toHaveBeenCalledTimes(1);
@@ -152,13 +174,18 @@ describe('OutboxRelay', () => {
       await jest.advanceTimersByTimeAsync(OUTBOX_RELAY.publishTimeoutMs);
       await pass;
 
-      expect(warn.mock.calls.flat().join('\n')).toContain('TimeoutError');
+      // rxjs names its TimeoutError class TimeoutErrorImpl.
+      expect(outbox.markFailed).toHaveBeenCalledWith(
+        1,
+        1_000,
+        'TimeoutErrorImpl',
+      );
       expect(stuck.close).toHaveBeenCalled();
     });
 
     it('logs a pass that fails, for example with the database down', async () => {
       const outbox = buildOutbox([]);
-      outbox.relayBatch.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+      outbox.claimDue.mockRejectedValueOnce(new Error('ECONNREFUSED'));
       const { relay } = buildRelay(outbox, []);
 
       await expect(relay.runPass()).resolves.toBeUndefined();
@@ -176,14 +203,14 @@ describe('OutboxRelay', () => {
 
       await relay.runPass();
       await relay.runPass();
-      expect(outbox.deletePublishedBefore).toHaveBeenCalledTimes(1);
-      expect(outbox.deletePublishedBefore).toHaveBeenCalledWith(
-        new Date('2026-12-03T12:00:00Z'),
+      expect(outbox.deletePublishedOlderThan).toHaveBeenCalledTimes(1);
+      expect(outbox.deletePublishedOlderThan).toHaveBeenCalledWith(
+        OUTBOX_RELAY.retentionMs,
       );
 
       jest.setSystemTime(new Date('2026-12-10T13:00:00Z'));
       await relay.runPass();
-      expect(outbox.deletePublishedBefore).toHaveBeenCalledTimes(2);
+      expect(outbox.deletePublishedOlderThan).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -196,15 +223,34 @@ describe('OutboxRelay', () => {
 
       relay.onApplicationBootstrap();
       await jest.advanceTimersByTimeAsync(0);
-      expect(outbox.relayBatch).toHaveBeenCalledTimes(1);
+      expect(outbox.claimDue).toHaveBeenCalledTimes(1);
 
       await jest.advanceTimersByTimeAsync(OUTBOX_RELAY.pollIntervalMs);
-      expect(outbox.relayBatch).toHaveBeenCalledTimes(2);
+      expect(outbox.claimDue).toHaveBeenCalledTimes(2);
 
-      await relay.onApplicationShutdown();
+      await relay.onModuleDestroy();
       await jest.advanceTimersByTimeAsync(OUTBOX_RELAY.pollIntervalMs * 4);
-      expect(outbox.relayBatch).toHaveBeenCalledTimes(2);
+      expect(outbox.claimDue).toHaveBeenCalledTimes(2);
       expect(client.close).toHaveBeenCalled();
+    });
+
+    it('on shutdown, finishes the message in flight and releases the rest', async () => {
+      jest.useFakeTimers();
+      const outbox = buildOutbox([[message(1), message(2), message(3)]]);
+      // Completes when the broker confirms the publish.
+      const confirmation = new Subject<void>();
+      const slow = buildClient(jest.fn().mockReturnValueOnce(confirmation));
+      const { relay } = buildRelay(outbox, [slow]);
+      relay.onApplicationBootstrap();
+      await jest.advanceTimersByTimeAsync(0);
+
+      const shutdown = relay.onModuleDestroy();
+      confirmation.complete();
+      await shutdown;
+
+      expect(outbox.markPublished.mock.calls).toEqual([[1]]);
+      expect(outbox.release).toHaveBeenCalledWith([2, 3]);
+      expect(slow.emit).toHaveBeenCalledTimes(1);
     });
 
     it('runs a pass right away when nudged', async () => {
@@ -217,18 +263,18 @@ describe('OutboxRelay', () => {
       relay.nudge();
       await jest.advanceTimersByTimeAsync(0);
 
-      expect(outbox.relayBatch).toHaveBeenCalledTimes(2);
-      await relay.onApplicationShutdown();
+      expect(outbox.claimDue).toHaveBeenCalledTimes(2);
+      await relay.onModuleDestroy();
     });
 
     it('runs one more pass when nudged during a pass', async () => {
       jest.useFakeTimers();
       const outbox = buildOutbox([]);
-      let finishPass: () => void;
-      outbox.relayBatch.mockImplementationOnce(
+      let finishClaim: () => void;
+      outbox.claimDue.mockImplementationOnce(
         () =>
           new Promise((resolve) => {
-            finishPass = () => resolve({ published: 0 });
+            finishClaim = () => resolve([]);
           }),
       );
       const { relay } = buildRelay(outbox, []);
@@ -236,27 +282,22 @@ describe('OutboxRelay', () => {
       await jest.advanceTimersByTimeAsync(0);
 
       relay.nudge();
-      finishPass();
+      finishClaim();
       await jest.advanceTimersByTimeAsync(0);
 
-      expect(outbox.relayBatch).toHaveBeenCalledTimes(2);
-      await relay.onApplicationShutdown();
+      expect(outbox.claimDue).toHaveBeenCalledTimes(2);
+      await relay.onModuleDestroy();
     });
 
-    it('does not start without Prisma, which the outbox needs', async () => {
+    it('ignores a nudge before startup', async () => {
       jest.useFakeTimers();
-      process.env.DB_TYPE = 'knex';
       const outbox = buildOutbox([]);
       const { relay } = buildRelay(outbox, []);
 
-      relay.onApplicationBootstrap();
       relay.nudge();
-      await jest.advanceTimersByTimeAsync(OUTBOX_RELAY.pollIntervalMs * 2);
+      await jest.advanceTimersByTimeAsync(OUTBOX_RELAY.pollIntervalMs);
 
-      expect(outbox.relayBatch).not.toHaveBeenCalled();
-      expect(warn).toHaveBeenCalledWith(
-        'Outbox relay not started: it needs DB_TYPE=prisma (Postgres).',
-      );
+      expect(outbox.claimDue).not.toHaveBeenCalled();
     });
   });
 });

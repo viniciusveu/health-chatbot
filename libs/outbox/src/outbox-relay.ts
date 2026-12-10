@@ -3,14 +3,13 @@ import {
   Injectable,
   Logger,
   OnApplicationBootstrap,
-  OnApplicationShutdown,
+  OnModuleDestroy,
 } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
 import { lastValueFrom, timeout } from 'rxjs';
 import type {
   OutboxRepositoryInterface,
   PendingOutboxMessage,
-  RelayBatchResult,
 } from '@app/database';
 import { describeError, stackFrames } from '@app/shared/helpers';
 
@@ -29,6 +28,13 @@ export const OUTBOX_RELAY = {
    * without a limit a pass would hang instead of failing and retrying.
    */
   publishTimeoutMs: 5_000,
+  /**
+   * How long claimed messages stay hidden from other relays. Longer than the
+   * slowest possible batch (batchSize publishes that each take almost
+   * publishTimeoutMs), so no message is claimed twice while it is being
+   * published; also how long the messages of a relay that died wait.
+   */
+  leaseMs: 2 * 60 * 1000,
   /** Published messages are kept this long, for troubleshooting */
   retentionMs: 7 * 24 * 60 * 60 * 1000,
   cleanupIntervalMs: 60 * 60 * 1000,
@@ -45,17 +51,17 @@ export function outboxRetryDelayMs(attempts: number): number {
  * A service saves the messages it means to publish in the same transaction
  * as its own data (see LoggingService.eventReceived), so a crash or a broker
  * outage can no longer leave an event saved but never published, or
- * published about data that was rolled back. This relay then publishes them
- * in order and marks each one as published.
+ * published about data that was rolled back. This relay then claims due
+ * messages in id order, publishes them and marks each one as published. A
+ * message that fails is retried with backoff, so the order is not strict
+ * across retries.
  *
  * Delivery is at least once: if the broker took a message but its
  * confirmation was lost, the message is published again later. Consumers
  * deduplicate (LoggingService.claimEvent).
  */
 @Injectable()
-export class OutboxRelay
-  implements OnApplicationBootstrap, OnApplicationShutdown
-{
+export class OutboxRelay implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(OutboxRelay.name);
   private readonly clients = new Map<string, ClientProxy>();
   private timer?: NodeJS.Timeout;
@@ -71,20 +77,23 @@ export class OutboxRelay
     private readonly outbox: OutboxRepositoryInterface,
     @Inject(OUTBOX_CLIENT_FACTORY)
     private readonly createClient: OutboxClientFactory,
-  ) {}
+  ) {
+    // Fails at startup rather than on every event.
+    if (process.env.DB_TYPE !== 'prisma') {
+      throw new Error('The outbox relay needs DB_TYPE=prisma (Postgres).');
+    }
+  }
 
   onApplicationBootstrap(): void {
-    if (process.env.DB_TYPE !== 'prisma') {
-      this.logger.warn(
-        'Outbox relay not started: it needs DB_TYPE=prisma (Postgres).',
-      );
-      return;
-    }
     this.running = true;
     this.schedule(0);
   }
 
-  async onApplicationShutdown(): Promise<void> {
+  /**
+   * Stops before the database closes: Nest destroys a module before the
+   * modules it imports, so this runs before PrismaService disconnects.
+   */
+  async onModuleDestroy(): Promise<void> {
     this.running = false;
     this.shuttingDown = true;
     clearTimeout(this.timer);
@@ -115,28 +124,10 @@ export class OutboxRelay
   /** Publishes due messages, batch after batch, until none is left or one fails. */
   async runPass(): Promise<void> {
     try {
-      let result: RelayBatchResult;
+      let batch: { claimed: number; completed: boolean };
       do {
-        result = await this.outbox.relayBatch(
-          OUTBOX_RELAY.batchSize,
-          (message) => this.publish(message),
-          outboxRetryDelayMs,
-          describeError,
-        );
-        if (result.failed) {
-          const { message, error, retryAt } = result.failed;
-          // The payload is left out: it carries patients' data.
-          this.logger.warn(
-            `Outbox message ${message.id} ("${message.pattern}" to ${message.queue}) ` +
-              `not published, attempt ${message.attempts + 1}, ` +
-              `next at ${retryAt.toISOString()} (${describeError(error)})`,
-          );
-        }
-      } while (
-        !this.shuttingDown &&
-        !result.failed &&
-        result.published === OUTBOX_RELAY.batchSize
-      );
+        batch = await this.relayBatch();
+      } while (batch.completed && batch.claimed === OUTBOX_RELAY.batchSize);
 
       await this.cleanUpIfDue();
     } catch (error) {
@@ -145,6 +136,47 @@ export class OutboxRelay
         stackFrames(error),
       );
     }
+  }
+
+  /**
+   * Claims a batch and publishes it in order. Stops at the first failure:
+   * the broker is most likely down, and the next messages would only wait
+   * for the same timeout. Messages it did not get to are released.
+   */
+  private async relayBatch(): Promise<{ claimed: number; completed: boolean }> {
+    const due = await this.outbox.claimDue(
+      OUTBOX_RELAY.batchSize,
+      OUTBOX_RELAY.leaseMs,
+    );
+
+    for (const [index, message] of due.entries()) {
+      if (this.shuttingDown) {
+        await this.outbox.release(due.slice(index).map(({ id }) => id));
+        return { claimed: due.length, completed: false };
+      }
+
+      try {
+        await this.publish(message);
+      } catch (error) {
+        const attempt = message.attempts + 1;
+        const retryAt = await this.outbox.markFailed(
+          message.id,
+          outboxRetryDelayMs(attempt),
+          describeError(error),
+        );
+        await this.outbox.release(due.slice(index + 1).map(({ id }) => id));
+        // The payload is left out: it carries patients' data.
+        this.logger.warn(
+          `Outbox message ${message.id} ("${message.pattern}" to ${message.queue}) ` +
+            `not published, attempt ${attempt}, ` +
+            `next at ${retryAt?.toISOString()} (${describeError(error)})`,
+        );
+        return { claimed: due.length, completed: false };
+      }
+
+      await this.outbox.markPublished(message.id);
+    }
+    return { claimed: due.length, completed: true };
   }
 
   private schedule(delayMs: number): void {
@@ -203,8 +235,8 @@ export class OutboxRelay
       return;
     }
     this.nextCleanupAt = Date.now() + OUTBOX_RELAY.cleanupIntervalMs;
-    const deleted = await this.outbox.deletePublishedBefore(
-      new Date(Date.now() - OUTBOX_RELAY.retentionMs),
+    const deleted = await this.outbox.deletePublishedOlderThan(
+      OUTBOX_RELAY.retentionMs,
     );
     if (deleted > 0) {
       this.logger.log(`Deleted ${deleted} published outbox messages`);

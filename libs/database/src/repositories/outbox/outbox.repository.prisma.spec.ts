@@ -1,129 +1,98 @@
 import { OutboxRepositoryPrisma } from './outbox.repository.prisma';
 import { PrismaService } from '@app/database/prisma.service';
-import type { PendingOutboxMessage } from './outbox.repository.interface';
 
-const message = (id: number, attempts = 0): PendingOutboxMessage => ({
-  id,
-  queue: 'chatbot_queue',
-  pattern: 'appointment-created',
-  payload: { eventId: id },
-  attempts,
-});
-
-/** A PrismaService whose transaction runs on a fake client. */
-function buildPrisma(due: PendingOutboxMessage[]) {
-  const tx = {
-    $queryRaw: jest.fn().mockResolvedValue(due),
-    outboxMessage: { update: jest.fn().mockResolvedValue({}) },
-  };
+/**
+ * These check the statements each method sends. The statements themselves
+ * were run against Postgres 16: two relays claiming 100 rows at once got 50
+ * each, none twice.
+ */
+function buildPrisma() {
   const prisma = {
-    $transaction: jest.fn((run: (client: typeof tx) => unknown) => run(tx)),
-    outboxMessage: { deleteMany: jest.fn() },
+    $queryRaw: jest.fn(),
+    $executeRaw: jest.fn().mockResolvedValue(1),
   };
   return {
-    tx,
     prisma,
     repository: new OutboxRepositoryPrisma(prisma as unknown as PrismaService),
   };
 }
 
-const retryDelay = (attempts: number) => attempts * 1_000;
-const describeFailure = (error: unknown) => `described ${error}`;
+/** The SQL of a tagged-template call, with ? for each value. */
+const sqlOf = (mock: jest.Mock, call = 0) =>
+  (mock.mock.calls[call][0] as string[]).join('?').replace(/\s+/g, ' ');
+const valuesOf = (mock: jest.Mock, call = 0) => mock.mock.calls[call].slice(1);
 
 describe('OutboxRepositoryPrisma', () => {
-  beforeEach(() => {
-    jest.useFakeTimers({ now: new Date('2026-12-10T12:00:00Z') });
-  });
-
-  afterEach(() => {
-    jest.useRealTimers();
-  });
-
-  it('locks due rows in id order, skipping rows another relay holds', async () => {
-    const { tx, repository } = buildPrisma([]);
-
-    await repository.relayBatch(20, jest.fn(), retryDelay, describeFailure);
-
-    const sql = (tx.$queryRaw.mock.calls[0][0] as string[]).join('?');
-    expect(sql).toContain('published_at IS NULL AND available_at <= now()');
-    expect(sql).toContain('ORDER BY id');
-    expect(sql).toContain('FOR UPDATE SKIP LOCKED');
-    expect(tx.$queryRaw.mock.calls[0][1]).toBe(20);
-  });
-
-  it('publishes every due message and marks it as published', async () => {
-    const { tx, repository } = buildPrisma([message(1), message(2)]);
-    const publish = jest.fn().mockResolvedValue(undefined);
-
-    const result = await repository.relayBatch(
-      20,
-      publish,
-      retryDelay,
-      describeFailure,
-    );
-
-    expect(result).toEqual({ published: 2 });
-    expect(publish.mock.calls.map(([m]) => m.id)).toEqual([1, 2]);
-    expect(tx.outboxMessage.update).toHaveBeenCalledWith({
-      where: { id: 2 },
-      data: { publishedAt: new Date('2026-12-10T12:00:00Z') },
-    });
-  });
-
-  it('stops at the first failure and schedules that message for later', async () => {
-    const { tx, repository } = buildPrisma([
-      message(1),
-      message(2, 2),
-      message(3),
+  it('claims due rows in id order, skipping rows another relay is claiming', async () => {
+    const { prisma, repository } = buildPrisma();
+    prisma.$queryRaw.mockResolvedValue([
+      { id: 3, queue: 'q', pattern: 'p', payload: {}, attempts: 0 },
+      { id: 1, queue: 'q', pattern: 'p', payload: {}, attempts: 0 },
     ]);
-    const brokerDown = new Error('broker down');
-    const publish = jest
-      .fn()
-      .mockResolvedValueOnce(undefined)
-      .mockRejectedValueOnce(brokerDown);
 
-    const result = await repository.relayBatch(
-      20,
-      publish,
-      retryDelay,
-      describeFailure,
+    const claimed = await repository.claimDue(20, 120_000);
+
+    expect(claimed.map(({ id }) => id)).toEqual([1, 3]);
+    const sql = sqlOf(prisma.$queryRaw);
+    expect(sql).toContain(
+      'SET available_at = now() + make_interval(secs => ?)',
     );
-
-    const retryAt = new Date('2026-12-10T12:00:03Z');
-    expect(result).toEqual({
-      published: 1,
-      failed: { message: message(2, 2), error: brokerDown, retryAt },
-    });
-    // Message 3 waits, so the order of the messages is kept.
-    expect(publish).toHaveBeenCalledTimes(2);
-    expect(tx.outboxMessage.update).toHaveBeenLastCalledWith({
-      where: { id: 2 },
-      data: {
-        attempts: 3,
-        availableAt: retryAt,
-        lastError: 'described Error: broker down',
-      },
-    });
+    expect(sql).toContain(
+      'WHERE published_at IS NULL AND available_at <= now()',
+    );
+    expect(sql).toContain('ORDER BY id LIMIT ? FOR UPDATE SKIP LOCKED');
+    expect(valuesOf(prisma.$queryRaw)).toEqual([120, 20]);
   });
 
-  it('gives the batch more time than the default transaction timeout', async () => {
-    const { prisma, repository } = buildPrisma([]);
+  it('marks a message as published with the database clock', async () => {
+    const { prisma, repository } = buildPrisma();
 
-    await repository.relayBatch(20, jest.fn(), retryDelay, describeFailure);
+    await repository.markPublished(7);
 
-    expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), {
-      timeout: 30_000,
-    });
+    expect(sqlOf(prisma.$executeRaw)).toContain(
+      'SET published_at = now() WHERE id = ?',
+    );
+    expect(valuesOf(prisma.$executeRaw)).toEqual([7]);
   });
 
-  it('deletes messages published before a date', async () => {
-    const { prisma, repository } = buildPrisma([]);
-    prisma.outboxMessage.deleteMany.mockResolvedValue({ count: 4 });
-    const before = new Date('2026-12-03T12:00:00Z');
+  it('records a failure and returns when the message is due again', async () => {
+    const { prisma, repository } = buildPrisma();
+    const retryAt = new Date('2026-12-10T12:00:02Z');
+    prisma.$queryRaw.mockResolvedValue([{ available_at: retryAt }]);
 
-    await expect(repository.deletePublishedBefore(before)).resolves.toBe(4);
-    expect(prisma.outboxMessage.deleteMany).toHaveBeenCalledWith({
-      where: { publishedAt: { lt: before } },
-    });
+    await expect(
+      repository.markFailed(7, 2_000, 'Error ECONNREFUSED'),
+    ).resolves.toBe(retryAt);
+
+    const sql = sqlOf(prisma.$queryRaw);
+    expect(sql).toContain('attempts = attempts + 1');
+    expect(sql).toContain('available_at = now() + make_interval(secs => ?)');
+    expect(valuesOf(prisma.$queryRaw)).toEqual([2, 'Error ECONNREFUSED', 7]);
+  });
+
+  it('releases only messages still unpublished, and skips an empty list', async () => {
+    const { prisma, repository } = buildPrisma();
+
+    await repository.release([]);
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
+
+    await repository.release([2, 3]);
+    expect(sqlOf(prisma.$executeRaw)).toContain(
+      'SET available_at = now() WHERE id = ANY(?) AND published_at IS NULL',
+    );
+    expect(valuesOf(prisma.$executeRaw)).toEqual([[2, 3]]);
+  });
+
+  it('deletes messages published longer ago than the retention', async () => {
+    const { prisma, repository } = buildPrisma();
+    prisma.$executeRaw.mockResolvedValue(4);
+
+    await expect(
+      repository.deletePublishedOlderThan(7 * 24 * 60 * 60 * 1000),
+    ).resolves.toBe(4);
+    expect(sqlOf(prisma.$executeRaw)).toContain(
+      'WHERE published_at < now() - make_interval(secs => ?)',
+    );
+    expect(valuesOf(prisma.$executeRaw)).toEqual([604_800]);
   });
 });
