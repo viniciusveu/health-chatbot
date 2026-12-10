@@ -10,6 +10,7 @@ import {
   consumerOptions,
   deadLetter,
   retryLater,
+  withoutDeathHeaders,
 } from './consumer';
 
 function delivery(headers: Record<string, unknown> = {}) {
@@ -156,5 +157,20 @@ describe('retryLater', () => {
     ).toMatchObject({
       [CLAIM_RETRIES_HEADER]: CLAIM_RETRY_MAX,
     });
+  });
+});
+
+describe('withoutDeathHeaders', () => {
+  it('drops the dead-letter history the broker adds, and keeps the rest', () => {
+    expect(
+      withoutDeathHeaders({
+        'x-death': [{ queue: 'chatbot_queue', reason: 'rejected' }],
+        'x-first-death-queue': 'chatbot_queue',
+        'x-last-death-reason': 'expired',
+        [CLAIM_RETRIES_HEADER]: 2,
+        trace: 'kept',
+      }),
+    ).toEqual({ [CLAIM_RETRIES_HEADER]: 2, trace: 'kept' });
+    expect(withoutDeathHeaders(undefined)).toEqual({});
   });
 });

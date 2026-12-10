@@ -1,5 +1,5 @@
 import { deadLetterQueueOf } from '@app/shared/helpers';
-import { CLAIM_RETRIES_HEADER } from './consumer';
+import { CLAIM_RETRIES_HEADER, withoutDeathHeaders } from './consumer';
 
 /** A dead letter, described without its payload (it holds patient data) */
 export interface DeadLetter {
@@ -9,6 +9,8 @@ export interface DeadLetter {
   pattern?: string;
   /** The MessageLog row it is about */
   eventId?: unknown;
+  /** For a rating for the CRM, which carries no eventId */
+  appointmentId?: unknown;
   /** Why the broker dead-lettered it: `rejected` (it failed, or could not be handled) or `expired` */
   reason?: string;
   deadLetteredAt?: Date;
@@ -51,10 +53,10 @@ export async function listDeadLetters(
       if (!message) break;
       fetched.push(message);
     }
-    return fetched.map((message, index) => describe(message, index + 1));
+    return fetched.map((message, index) => describe(message, queue, index + 1));
   } finally {
     for (const message of fetched) {
-      channel.nack(message, false, true);
+      putBack(channel, message);
     }
   }
 }
@@ -66,9 +68,14 @@ export async function listDeadLetters(
  * nothing (at worst a message is in both queues, and the consumer's claim
  * skips the second copy).
  *
- * A replayed message starts over: it gets a fresh round of claim retries.
- * Consumers handle it as any copy: a message already handled is acked and
- * skipped, so replaying the whole queue is safe.
+ * The caller checks that `queue` exists (a publish to a missing queue is
+ * confirmed and dropped) and caps `limit` at the dead letters there were
+ * when it started: one that fails again at once goes back to the end of
+ * the dead-letter queue, and must not be replayed twice in one run.
+ *
+ * A replayed message starts over: no claim retries counted, no expiry, no
+ * dead-letter history. Consumers handle it as any copy: a message already
+ * handled is acked and skipped, so replaying the whole queue is safe.
  */
 export async function replayDeadLetters(
   channel: DeadLetterChannel,
@@ -82,9 +89,7 @@ export async function replayDeadLetters(
     });
     if (!message) break;
 
-    // A fresh start: no retry count, and no expiry left over from the
-    // retry queue.
-    const headers = { ...message.properties.headers };
+    const headers = withoutDeathHeaders(message.properties.headers);
     delete headers[CLAIM_RETRIES_HEADER];
     const properties: Record<string, any> = {
       ...message.properties,
@@ -99,7 +104,7 @@ export async function replayDeadLetters(
         ),
       );
     } catch (error) {
-      channel.nack(message, false, true);
+      putBack(channel, message);
       throw error;
     }
     channel.ack(message);
@@ -108,14 +113,37 @@ export async function replayDeadLetters(
   return moved;
 }
 
-function describe(message: GotMessage, position: number): DeadLetter {
-  const [death] = message.properties.headers?.['x-death'] ?? [];
+/**
+ * Returns a fetched message to the dead-letter queue. If the channel has
+ * closed, the broker returns it anyway, and the error that closed it is
+ * the one worth reporting.
+ */
+function putBack(channel: DeadLetterChannel, message: GotMessage): void {
+  try {
+    channel.nack(message, false, true);
+  } catch {
+    // Channel closed: see above.
+  }
+}
+
+function describe(
+  message: GotMessage,
+  queue: string,
+  position: number,
+): DeadLetter {
+  // Newest first; the entry for `queue` says why it left that queue (a
+  // retry round adds one for `<queue>.retry`).
+  const deaths: { queue?: string; reason?: string; time?: unknown }[] =
+    message.properties.headers?.['x-death'] ?? [];
+  const death = deaths.find((entry) => entry.queue === queue) ?? deaths[0];
   let pattern: string | undefined;
   let eventId: unknown;
+  let appointmentId: unknown;
   try {
     const packet = JSON.parse(message.content.toString());
     pattern = packet?.pattern;
     eventId = packet?.data?.eventId;
+    appointmentId = packet?.data?.appointmentId;
   } catch {
     // Not a Nest packet: shown without pattern or eventId.
   }
@@ -123,6 +151,7 @@ function describe(message: GotMessage, position: number): DeadLetter {
     position,
     pattern,
     eventId,
+    appointmentId,
     reason: death?.reason,
     deadLetteredAt: timeOf(death?.time),
   };

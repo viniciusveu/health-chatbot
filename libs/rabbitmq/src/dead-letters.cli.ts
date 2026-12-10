@@ -47,8 +47,15 @@ export function parseCommand(args: string[]): Command {
   if (options.length > 0) {
     const [flag, value] = options;
     limit = Number(value);
-    if (flag !== '--limit' || !Number.isInteger(limit) || limit < 1) {
-      throw new Error(`--limit takes a positive whole number.\n${USAGE}`);
+    // Anything else is refused: an option ignored by `replay` would still
+    // move messages.
+    if (
+      options.length !== 2 ||
+      flag !== '--limit' ||
+      !Number.isInteger(limit) ||
+      limit < 1
+    ) {
+      throw new Error(`The only option is --limit N (N > 0).\n${USAGE}`);
     }
   }
   return { action, queue, limit };
@@ -62,14 +69,18 @@ export function formatDeadLetters(
     return `${deadLetterQueueOf(queue)} is empty.`;
   }
   const lines = letters.map(
-    ({ position, pattern, eventId, reason, deadLetteredAt }) =>
+    ({ position, pattern, eventId, appointmentId, reason, deadLetteredAt }) =>
       [
         `#${position}`,
         pattern ?? '(no pattern)',
-        `event ${eventId ?? '?'}`,
+        eventId === undefined && appointmentId !== undefined
+          ? `appointment ${appointmentId}`
+          : `event ${eventId ?? '?'}`,
         reason ?? '?',
         deadLetteredAt?.toISOString() ?? '',
-      ].join('  '),
+      ]
+        .join('  ')
+        .trimEnd(),
   );
   return [`${deadLetterQueueOf(queue)}, oldest first:`, ...lines].join('\n');
 }
@@ -77,10 +88,17 @@ export function formatDeadLetters(
 async function main(): Promise<void> {
   const command = parseCommand(process.argv.slice(2));
   const connection = await connect(rabbitMqUrl());
+  // When the broker closes the channel (a missing queue, say), amqplib also
+  // emits 'error', which would crash the process with a stack trace. The
+  // call that failed rejects with the same error, reported by main.
+  connection.on('error', () => undefined);
   try {
     const channel = await connection.createConfirmChannel();
-    // Fails, closing the channel, if the queue was never declared.
-    await channel.checkQueue(deadLetterQueueOf(command.queue));
+    channel.on('error', () => undefined);
+    // Each fails, closing the channel, if the queue does not exist.
+    const { messageCount } = await channel.checkQueue(
+      deadLetterQueueOf(command.queue),
+    );
     const deadLetters = channel as unknown as DeadLetterChannel;
 
     if (command.action === 'list') {
@@ -91,10 +109,12 @@ async function main(): Promise<void> {
       );
       console.log(formatDeadLetters(command.queue, letters));
     } else {
+      // A publish to a missing queue would be confirmed and dropped.
+      await channel.checkQueue(command.queue);
       const moved = await replayDeadLetters(
         deadLetters,
         command.queue,
-        command.limit,
+        Math.min(command.limit, messageCount),
       );
       console.log(
         `Moved ${moved} message(s) from ${deadLetterQueueOf(command.queue)} back to ${command.queue}.`,
