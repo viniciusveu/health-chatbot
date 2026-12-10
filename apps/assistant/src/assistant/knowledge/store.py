@@ -35,7 +35,7 @@ class KnowledgeStore:
         self._dimensions = dimensions
 
     @classmethod
-    def connect(cls, database_url: str, dimensions: int) -> "KnowledgeStore":
+    def connect(cls, database_url: str, dimensions: int) -> KnowledgeStore:
         return cls(open_pool(database_url), dimensions)
 
     def close(self) -> None:

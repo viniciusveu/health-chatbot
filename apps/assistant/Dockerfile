@@ -1,6 +1,6 @@
 # Build from the repository root, so the image also gets the knowledge base:
 #   docker build -f apps/assistant/Dockerfile .
-FROM python:3.12-slim
+FROM python:3.14-slim
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /bin/uv
 

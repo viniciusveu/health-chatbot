@@ -3,7 +3,7 @@ name = "assistant"
 version = "0.1.0"
 description = "Patient assistant for Health Chatbot: RAG over the clinic knowledge base with LangGraph"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.14"
 dependencies = [
     "aio-pika>=10.2",
     "langchain-anthropic>=1.9",
@@ -39,7 +39,7 @@ packages = ["src/assistant"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py312"
+target-version = "py314"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
