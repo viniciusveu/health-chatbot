@@ -22,4 +22,12 @@ export class LoggingRepositoryKnex implements LoggingRepositoryInterface {
       .where({ contactInfo, msgError: null });
     return logs;
   }
+
+  async findByIdempotencyKey(idempotencyKey: string): Promise<LogDto | null> {
+    const log = await this.knexService
+      .db('msgLogging')
+      .where({ idempotencyKey })
+      .first();
+    return log ?? null;
+  }
 }

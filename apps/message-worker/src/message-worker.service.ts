@@ -44,7 +44,16 @@ export class MessageWorkerService {
     }
   }
 
-  async receiveMessage(From: string, Body: string): Promise<void> {
+  /**
+   * Twilio retries a webhook when it does not get a timely answer, so the
+   * same patient reply can arrive more than once. MessageSid identifies the
+   * inbound message and is used as idempotency key.
+   */
+  async receiveMessage(
+    From: string,
+    Body: string,
+    MessageSid?: string,
+  ): Promise<void> {
     Logger.log(
       `Received incoming message from Twilio: From: ${From} | Message: ${Body}`,
     );
@@ -56,18 +65,47 @@ export class MessageWorkerService {
       return null;
     }
 
+    const idempotencyKey = MessageSid ? `twilio:${MessageSid}` : undefined;
+    if (await this.isDuplicate(idempotencyKey)) {
+      Logger.warn(`Ignoring duplicate Twilio message ${MessageSid}`);
+      return;
+    }
+
+    let eventId: number;
     try {
-      const eventId = await this.loggingService.messageReceived({
+      eventId = await this.loggingService.messageReceived({
         body: Body,
         from: From,
+        idempotencyKey,
       });
-      this.queueClient.emit(InternalContextOptions.MESSAGE_RECEIVED, {
+    } catch (error) {
+      // A concurrent delivery of the same message may have won the race.
+      if (await this.isDuplicate(idempotencyKey)) {
+        Logger.warn(`Ignoring duplicate Twilio message ${MessageSid}`);
+        return;
+      }
+      throw error;
+    }
+
+    try {
+      await this.queueClient.emit(InternalContextOptions.MESSAGE_RECEIVED, {
         From,
         Body,
         eventId,
       });
     } catch (error) {
+      await this.loggingService.eventFailed({
+        id: eventId,
+        msgError: `${error}`,
+      });
       throw error;
     }
+  }
+
+  private async isDuplicate(idempotencyKey?: string): Promise<boolean> {
+    if (!idempotencyKey) {
+      return false;
+    }
+    return !!(await this.loggingService.findByIdempotencyKey(idempotencyKey));
   }
 }

@@ -12,9 +12,12 @@ Content-Type: application/json
 
 ###
 
+# Idempotency-Key is optional: repeating this request with the same key
+# returns the original eventId and does not send the message again.
 POST http://localhost:3000/events/emit
 Content-Type: application/json
 Authorization: Bearer {{token}}
+Idempotency-Key: appointment-2-created
 
 {
     "event": "appointment-created",

@@ -9,7 +9,11 @@ import { MessageWorkerService } from './message-worker.service';
 const AUTH_TOKEN = 'test-auth-token';
 const HOST = 'chatbot.test';
 const WEBHOOK_URL = `http://${HOST}/messages/webhook`;
-const PARAMS = { From: 'whatsapp:+5511999999999', Body: 'sim' };
+const PARAMS = {
+  From: 'whatsapp:+5511999999999',
+  Body: 'sim',
+  MessageSid: 'SM00000000000000000000000000000001',
+};
 
 /**
  * Boots the real HTTP stack (body parser + guard) to make sure the
@@ -59,6 +63,7 @@ describe('POST /messages/webhook (Twilio signature)', () => {
     expect(mockService.receiveMessage).toHaveBeenCalledWith(
       PARAMS.From,
       PARAMS.Body,
+      PARAMS.MessageSid,
     );
   });
 

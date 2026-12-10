@@ -12,4 +12,5 @@ export class LogDto {
   msgContent?: string;
   msgError?: string;
   contactInfo?: string;
+  idempotencyKey?: string;
 }

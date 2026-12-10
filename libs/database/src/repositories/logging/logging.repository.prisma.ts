@@ -20,4 +20,11 @@ export class LoggingRepositoryPrisma implements LoggingRepositoryInterface {
     });
     return logs as LogDto[];
   }
+
+  async findByIdempotencyKey(idempotencyKey: string): Promise<LogDto | null> {
+    const log = await this.prisma.messageLog.findUnique({
+      where: { idempotencyKey },
+    });
+    return log as LogDto | null;
+  }
 }

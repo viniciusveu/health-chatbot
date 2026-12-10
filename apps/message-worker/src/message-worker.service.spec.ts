@@ -12,6 +12,8 @@ import { ConfigService } from '@nestjs/config';
 const mockLoggingService = {
   messageSent: jest.fn(),
   messageReceived: jest.fn(),
+  findByIdempotencyKey: jest.fn(),
+  eventFailed: jest.fn(),
 };
 
 const mockQueueClient = {
@@ -237,6 +239,76 @@ describe('MessageWorkerService', () => {
       });
       expect(mockQueueClient.emit).not.toHaveBeenCalled(); // Should not emit if logging failed
       expect(Logger.warn).not.toHaveBeenCalled();
+    });
+  });
+
+  // ==========================================================================
+  // Deduplication of Twilio webhook retries
+  // ==========================================================================
+  describe('receiveMessage with MessageSid', () => {
+    const from = 'whatsapp:+15559876543';
+    const body = 'sim';
+    const messageSid = 'SM00000000000000000000000000000001';
+
+    it('should register the message with its MessageSid as idempotency key', async () => {
+      mockLoggingService.findByIdempotencyKey.mockResolvedValueOnce(null);
+      mockLoggingService.messageReceived.mockResolvedValueOnce(77);
+
+      await service.receiveMessage(from, body, messageSid);
+
+      expect(mockLoggingService.findByIdempotencyKey).toHaveBeenCalledWith(
+        `twilio:${messageSid}`,
+      );
+      expect(mockLoggingService.messageReceived).toHaveBeenCalledWith({
+        from,
+        body,
+        idempotencyKey: `twilio:${messageSid}`,
+      });
+      expect(mockQueueClient.emit).toHaveBeenCalledWith(
+        InternalContextOptions.MESSAGE_RECEIVED,
+        { From: from, Body: body, eventId: 77 },
+      );
+    });
+
+    it('should ignore a message Twilio delivered before', async () => {
+      mockLoggingService.findByIdempotencyKey.mockResolvedValueOnce({ id: 77 });
+
+      await service.receiveMessage(from, body, messageSid);
+
+      expect(mockLoggingService.messageReceived).not.toHaveBeenCalled();
+      expect(mockQueueClient.emit).not.toHaveBeenCalled();
+      expect(Logger.warn).toHaveBeenCalledWith(
+        `Ignoring duplicate Twilio message ${messageSid}`,
+      );
+    });
+
+    it('should ignore a concurrent delivery that hit the unique constraint', async () => {
+      mockLoggingService.findByIdempotencyKey
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ id: 77 });
+      mockLoggingService.messageReceived.mockRejectedValueOnce(
+        new Error('Unique constraint failed'),
+      );
+
+      await expect(
+        service.receiveMessage(from, body, messageSid),
+      ).resolves.toBeUndefined();
+      expect(mockQueueClient.emit).not.toHaveBeenCalled();
+    });
+
+    it('should release the key when the message cannot be enqueued', async () => {
+      const brokerError = new Error('broker unavailable');
+      mockLoggingService.findByIdempotencyKey.mockResolvedValueOnce(null);
+      mockLoggingService.messageReceived.mockResolvedValueOnce(77);
+      mockQueueClient.emit.mockRejectedValueOnce(brokerError);
+
+      await expect(
+        service.receiveMessage(from, body, messageSid),
+      ).rejects.toThrow(brokerError);
+      expect(mockLoggingService.eventFailed).toHaveBeenCalledWith({
+        id: 77,
+        msgError: `${brokerError}`,
+      });
     });
   });
 });
