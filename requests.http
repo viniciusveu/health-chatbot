@@ -6,15 +6,18 @@ POST http://localhost:3000/auth/login
 Content-Type: application/json
 
 {
-    "userId": "teste",
-    "name": "teste"
-} 
+    "clientId": "your_client_id",
+    "clientSecret": "a_long_random_secret"
+}
 
 ###
 
+# Idempotency-Key is optional: repeating this request with the same key
+# returns the original eventId and does not send the message again.
 POST http://localhost:3000/events/emit
 Content-Type: application/json
 Authorization: Bearer {{token}}
+Idempotency-Key: appointment-2-created
 
 {
     "event": "appointment-created",

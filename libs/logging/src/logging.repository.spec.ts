@@ -14,6 +14,7 @@ describe('LoggingRepository', () => {
       create: jest.fn(),
       update: jest.fn(),
       findByContactInfo: jest.fn(),
+      findByIdempotencyKey: jest.fn(),
     };
 
     const mockRepositoryFactory = {
@@ -80,6 +81,22 @@ describe('LoggingRepository', () => {
       expect(mockLoggingRepository.findByContactInfo).toHaveBeenCalledWith(
         contactInfo,
       );
+    });
+  });
+
+  describe('findByIdempotencyKey', () => {
+    it('should call the repository findByIdempotencyKey method', async () => {
+      const log = { id: 1, idempotencyKey: 'event:crm-evt-1' } as LogDto;
+      (
+        mockLoggingRepository.findByIdempotencyKey as jest.Mock
+      ).mockResolvedValue(log);
+
+      const result = await repository.findByIdempotencyKey('event:crm-evt-1');
+
+      expect(mockLoggingRepository.findByIdempotencyKey).toHaveBeenCalledWith(
+        'event:crm-evt-1',
+      );
+      expect(result).toBe(log);
     });
   });
 });

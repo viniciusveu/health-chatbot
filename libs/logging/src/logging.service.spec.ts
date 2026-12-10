@@ -15,6 +15,7 @@ describe('LoggingService', () => {
     mockLoggingRepository = {
       create: jest.fn(),
       update: jest.fn(),
+      findByIdempotencyKey: jest.fn(),
     };
 
     const mockRepositoryFactory = {
@@ -328,6 +329,60 @@ describe('LoggingService', () => {
       );
 
       await expect(service.messageProcessed(logData)).rejects.toThrow(Error);
+    });
+  });
+
+  describe('idempotency', () => {
+    it('should store the idempotency key when registering an event', async () => {
+      (mockLoggingRepository.create as jest.Mock).mockResolvedValue(7);
+
+      await service.eventReceived({
+        appointmentId: 1,
+        contextType: ContextOptions.APPOINTMENT_CREATED,
+        idempotencyKey: 'event:crm-evt-1',
+      });
+
+      expect(mockLoggingRepository.create).toHaveBeenCalledWith(
+        expect.objectContaining({ idempotencyKey: 'event:crm-evt-1' }),
+      );
+    });
+
+    it('should store the idempotency key when registering a message', async () => {
+      (mockLoggingRepository.create as jest.Mock).mockResolvedValue(8);
+
+      await service.messageReceived({
+        from: 'whatsapp:+5511999999999',
+        body: 'sim',
+        idempotencyKey: 'twilio:SM1',
+      });
+
+      expect(mockLoggingRepository.create).toHaveBeenCalledWith(
+        expect.objectContaining({ idempotencyKey: 'twilio:SM1' }),
+      );
+    });
+
+    it('should look up a log by idempotency key', async () => {
+      const log = { id: 7, idempotencyKey: 'event:crm-evt-1' };
+      (
+        mockLoggingRepository.findByIdempotencyKey as jest.Mock
+      ).mockResolvedValue(log);
+
+      await expect(
+        service.findByIdempotencyKey('event:crm-evt-1'),
+      ).resolves.toBe(log);
+      expect(mockLoggingRepository.findByIdempotencyKey).toHaveBeenCalledWith(
+        'event:crm-evt-1',
+      );
+    });
+
+    it('should release the key and record the error when an event fails', async () => {
+      await service.eventFailed({ id: 7, msgError: 'broker unavailable' });
+
+      expect(mockLoggingRepository.update).toHaveBeenCalledWith(7, {
+        type: LogType.ERROR,
+        msgError: 'broker unavailable',
+        idempotencyKey: null,
+      });
     });
   });
 });
