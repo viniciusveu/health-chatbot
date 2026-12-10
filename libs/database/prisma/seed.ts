@@ -10,12 +10,10 @@
  * again reuses the physician and the patient and adds a new appointment.
  */
 import 'dotenv/config';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../src/generated/prisma/client';
+import { createPrismaAdapter } from '../src/prisma-adapter';
 
-const prisma = new PrismaClient({
-  adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }),
-});
+const prisma = new PrismaClient({ adapter: createPrismaAdapter() });
 
 async function main(): Promise<void> {
   const phone = process.env.SEED_PATIENT_PHONE?.replace(/\D/g, '');

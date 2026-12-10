@@ -148,7 +148,7 @@ Requirements: Docker, Node.js 26 (see `.nvmrc`), and [uv](https://docs.astral.sh
 ```bash
 cp .env.example .env              # fill in GOOGLE_API_KEY and Twilio; HubSpot is optional
 docker network create chatbot_net # first time only
-docker compose up --build -d
+docker compose up --build -d -V   # -V: fresh dependencies and Prisma client from the new image
 
 # Create the tables, then add a sample appointment for your own WhatsApp number
 # (area code and number, without +55). The seed prints the appointment id.
