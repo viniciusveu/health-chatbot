@@ -8,6 +8,8 @@ import { ConfigService } from '@nestjs/config';
 
 @Injectable()
 export class MessageWorkerService {
+  private readonly logger = new Logger(MessageWorkerService.name);
+
   constructor(
     private readonly loggingService: LoggingService,
     private readonly queueClient: QueueClient,
@@ -16,12 +18,13 @@ export class MessageWorkerService {
   ) {}
 
   async sendMessage(data: MessageDataDto): Promise<void> {
-    console.log('Sending msg: ', data);
+    // The event id only: the payload holds the patient's number and message.
+    this.logger.log(`Sending message for event ${data.eventId}`);
 
     try {
       if (this.configService.get('NODE_ENV') === 'test') {
         await new Promise((resolve) => setTimeout(resolve, 3000));
-        console.log('Msg sent to Twilio! (mock)');
+        this.logger.log(`Event ${data.eventId}: send mocked (NODE_ENV=test)`);
         await this.loggingService.messageSent({
           id: data.eventId,
           sid: 'mock',
@@ -40,7 +43,10 @@ export class MessageWorkerService {
         id: data.eventId,
         msgError: `${error}`,
       });
-      console.error('Erro ao enviar mensagem:', error);
+      // The full error is in MessageLog; Twilio's messages can quote the number.
+      this.logger.error(
+        `Event ${data.eventId}: send failed (${error?.code ?? error?.name ?? 'unknown error'})`,
+      );
     }
   }
 
@@ -54,9 +60,8 @@ export class MessageWorkerService {
     Body: string,
     MessageSid?: string,
   ): Promise<void> {
-    Logger.log(
-      `Received incoming message from Twilio: From: ${From} | Message: ${Body}`,
-    );
+    // Not the number or the text: they identify the patient and may hold health data.
+    Logger.log(`Received Twilio message ${MessageSid ?? '(no MessageSid)'}`);
 
     if (!From || !Body) {
       Logger.warn(

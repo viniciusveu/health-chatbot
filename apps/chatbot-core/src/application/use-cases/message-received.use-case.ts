@@ -116,8 +116,6 @@ export class MessageReceivedUseCase {
 
   async execute(data: ReceivedMessageDto): Promise<void> {
     try {
-      console.log('Message received', data);
-
       const contactNumber = data.From.slice(12);
       const lastAction =
         await this.loggingService.getLastLogByContactInfo(contactNumber);
