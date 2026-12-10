@@ -82,16 +82,20 @@ export async function replayDeadLetters(
     });
     if (!message) break;
 
-    const { [CLAIM_RETRIES_HEADER]: _retries, ...headers } =
-      message.properties.headers ?? {};
-    const { expiration: _expiration, ...properties } = message.properties;
+    // A fresh start: no retry count, and no expiry left over from the
+    // retry queue.
+    const headers = { ...message.properties.headers };
+    delete headers[CLAIM_RETRIES_HEADER];
+    const properties: Record<string, any> = {
+      ...message.properties,
+      headers,
+      persistent: true,
+    };
+    delete properties.expiration;
     try {
       await new Promise<void>((resolve, reject) =>
-        channel.sendToQueue(
-          queue,
-          message.content,
-          { ...properties, headers, persistent: true },
-          (error) => (error ? reject(error) : resolve()),
+        channel.sendToQueue(queue, message.content, properties, (error) =>
+          error ? reject(error) : resolve(),
         ),
       );
     } catch (error) {
