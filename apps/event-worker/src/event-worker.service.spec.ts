@@ -62,6 +62,19 @@ describe('EventWorkerService', () => {
       expect(result).toEqual({ eventId: 1, duplicate: false });
     });
 
+    it('publishes the stored eventId and only the known fields', async () => {
+      const body = { ...data, eventId: 999, Body: 'injected', admin: true };
+
+      await eventWorkerService.emitEvent(body as EventDataDto);
+
+      expect(queueClient.emit).toHaveBeenCalledWith(data.event, {
+        eventId: 1,
+        event: data.event,
+        appointmentId: data.appointmentId,
+        patientId: data.patientId,
+      });
+    });
+
     it('should throw error when data is null', async () => {
       await expect(eventWorkerService.emitEvent(null)).rejects.toThrow(
         'EventDataDto is null or undefined',

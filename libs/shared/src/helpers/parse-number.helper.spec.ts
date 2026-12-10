@@ -1,4 +1,4 @@
-import { parseNonNegativeNumber } from './parse-number.helper';
+import { isIdString, parseNonNegativeNumber } from './parse-number.helper';
 
 describe('parseNonNegativeNumber', () => {
   it.each([
@@ -16,4 +16,25 @@ describe('parseNonNegativeNumber', () => {
       expect(parseNonNegativeNumber(value, 7)).toBe(7);
     },
   );
+});
+
+describe('isIdString', () => {
+  it.each(['1', '42', '2147483647'])('accepts %p', (value) => {
+    expect(isIdString(value)).toBe(true);
+  });
+
+  it.each([
+    '',
+    '0',
+    '042',
+    ' 42',
+    '-1',
+    '4.2e1',
+    '2147483648',
+    '12345678901',
+    42,
+    undefined,
+  ])('rejects %p', (value) => {
+    expect(isIdString(value)).toBe(false);
+  });
 });

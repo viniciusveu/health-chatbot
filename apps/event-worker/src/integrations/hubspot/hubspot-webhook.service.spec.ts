@@ -188,6 +188,18 @@ describe('HubSpotWebhookService', () => {
     },
   );
 
+  it('skips an appointment id too large for the database, instead of failing the batch', async () => {
+    const { service, hubSpotClient, eventWorkerService } = buildService();
+    hubSpotClient.batchReadDeals.mockResolvedValue([
+      deal('10', 'closedwon', '2147483648'),
+    ]);
+
+    const result = await service.handle([stageChange()]);
+
+    expect(eventWorkerService.emitEvent).not.toHaveBeenCalled();
+    expect(result.ignored).toBe(1);
+  });
+
   it('uses the configured appointment id property', async () => {
     const { service, hubSpotClient, eventWorkerService } = buildService({
       HUBSPOT_APPOINTMENT_ID_PROPERTY: 'clinic_appointment_id',
