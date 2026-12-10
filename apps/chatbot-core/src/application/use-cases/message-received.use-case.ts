@@ -9,7 +9,6 @@ import { LoggingService } from '@app/logging';
 import { AppointmentStatus, ContextOptions } from '@app/shared/enums';
 import { describeError, stackFrames } from '@app/shared/helpers';
 import {
-  type FeedbackReceivedDto,
   LogDto,
   MessageDataDto,
   type ReceivedMessageDto,
@@ -31,16 +30,8 @@ type Decision =
       kind: 'reply';
       contextType: ContextOptions;
       message: string;
-      /** A rating to pass on to the CRM */
-      feedback?: FeedbackReceivedDto;
     }
   | { kind: 'assistant'; followUp?: string };
-
-/** The answer to a rating, and the rating itself when it was valid */
-export interface FeedbackResponse {
-  message: string;
-  feedback?: FeedbackReceivedDto;
-}
 
 /** Lowercase words without accents or punctuation: "Não!" -> ["nao"]. */
 export function words(text: string): string[] {
@@ -161,7 +152,6 @@ export class MessageReceivedUseCase {
             sendMessage(
               new MessageDataDto(decision.message, contactNumber, data.eventId),
             ),
-            ...(decision.feedback ? [feedbackReceived(decision.feedback)] : []),
           ],
         );
       }
@@ -172,7 +162,7 @@ export class MessageReceivedUseCase {
         `Event ${data.eventId} failed (${describeError(error)})`,
         stackFrames(error),
       );
-      await this.loggingService.eventProcessed({
+      await this.loggingService.messageProcessed({
         id: data.eventId,
         msgError: `${error}`,
       });
@@ -211,7 +201,7 @@ export class MessageReceivedUseCase {
           return {
             kind: 'reply',
             contextType: ContextOptions.COLLECT_FEEDBACK,
-            ...(await this.collectFeedbackResponse(lastAction, data)),
+            message: await this.collectFeedbackResponse(lastAction, data),
           };
         }
         return { kind: 'assistant' };
@@ -237,36 +227,33 @@ export class MessageReceivedUseCase {
   }
 
   /**
-   * Saves a valid rating and returns it, for execute() to pass on to the
-   * CRM through the outbox with the thank-you message. The rating row is
-   * saved first, on its own: if saving the outcome then fails, the rating
-   * is kept, the error is recorded and nothing is published.
+   * Saves a valid rating together with its message for the CRM (outbox), so
+   * the CRM gets every rating that was saved, even if recording the outcome
+   * of the patient's message fails afterwards.
    */
   async collectFeedbackResponse(
     lastContext: LogDto,
     data: ReceivedMessageDto,
-  ): Promise<FeedbackResponse> {
+  ): Promise<string> {
     const userRating = data.Body.trim();
 
     const isValid = this.collectFeedbackResponseValidator(userRating);
     if (!isValid) {
-      return {
-        message:
-          'Sua nota deve ser entre 0 e 5. Por favor, envie um valor válido.',
-      };
+      return 'Sua nota deve ser entre 0 e 5. Por favor, envie um valor válido.';
     }
 
+    const appointmentId = lastContext.appointmentId;
     const rating = parseInt(userRating);
-    await this.feedbackRepository.create({
-      appointmentId: lastContext.appointmentId,
-      type: FeedbackType.APPOINTMENT_FEEDBACK,
-      rating,
-    } as Feedback);
+    await this.feedbackRepository.create(
+      {
+        appointmentId,
+        type: FeedbackType.APPOINTMENT_FEEDBACK,
+        rating,
+      } as Feedback,
+      () => [feedbackReceived({ appointmentId, rating })],
+    );
 
-    return {
-      message: 'Obrigado pela avaliação.',
-      feedback: { appointmentId: lastContext.appointmentId, rating },
-    };
+    return 'Obrigado pela avaliação.';
   }
 
   async confirmAppointmentResponse(

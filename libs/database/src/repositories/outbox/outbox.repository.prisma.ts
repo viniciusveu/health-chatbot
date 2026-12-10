@@ -2,9 +2,31 @@ import { randomUUID } from 'node:crypto';
 import { PrismaService } from '@app/database/prisma.service';
 import type {
   ClaimedMessage,
+  OutboxMessageInput,
   OutboxRepositoryInterface,
   PendingOutboxMessage,
 } from './outbox.repository.interface';
+import type { Prisma } from '../../generated/prisma/client';
+
+/**
+ * Writes outbox messages inside the caller's transaction, so they commit or
+ * roll back with the row that produced them.
+ */
+export async function saveOutbox(
+  tx: Prisma.TransactionClient,
+  messages: OutboxMessageInput[],
+): Promise<void> {
+  if (messages.length === 0) {
+    return;
+  }
+  await tx.outboxMessage.createMany({
+    data: messages.map(({ queue, pattern, payload }) => ({
+      queue,
+      pattern,
+      payload: payload as object,
+    })),
+  });
+}
 
 export class OutboxRepositoryPrisma implements OutboxRepositoryInterface {
   constructor(private readonly prisma: PrismaService) {}

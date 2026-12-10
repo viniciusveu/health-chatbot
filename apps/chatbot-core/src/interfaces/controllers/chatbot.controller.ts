@@ -68,7 +68,8 @@ export class ChatbotController {
         ? await this.loggingService.claimMessage(eventId)
         : await this.loggingService.claimEvent(eventId);
     if (!claimed) {
-      this.logger.warn(`Event ${eventId} was already handled, copy skipped`);
+      const what = kind === 'message' ? 'Message' : 'Event';
+      this.logger.warn(`${what} ${eventId} was already handled, copy skipped`);
     }
     return claimed;
   }

@@ -1,11 +1,5 @@
 import { LogDto } from '@app/shared/dtos';
-import type { OutboxMessageInput } from '../outbox/outbox.repository.interface';
-
-/**
- * Messages to publish once the log row is saved, built from its id (the
- * event id consumers receive). They are written in the same transaction.
- */
-export type OutboxFor = (logId: number) => OutboxMessageInput[];
+import type { OutboxFor } from '../outbox/outbox.repository.interface';
 
 /** Which statuses a conditional update accepts the row in */
 export type StatusCondition = { in: string[] } | { notIn: string[] };

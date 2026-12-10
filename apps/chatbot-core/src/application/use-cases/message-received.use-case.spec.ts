@@ -33,7 +33,6 @@ const mockFeedbackRepository = {
 const mockLoggingService = {
   getLastLogByContactInfo: jest.fn(),
   messageProcessed: jest.fn(),
-  eventProcessed: jest.fn(),
 };
 
 const mockOutboxRelay = {
@@ -54,8 +53,21 @@ const payloadsOf = (pattern: InternalContextOptions) =>
 const sent = () => payloadsOf(InternalContextOptions.SEND_MESSAGE);
 /** Questions for the assistant */
 const asked = () => payloadsOf(InternalContextOptions.ASSISTANT_QUESTION);
-/** Ratings for the CRM */
-const ratings = () => payloadsOf(InternalContextOptions.FEEDBACK_RECEIVED);
+/** Ratings for the CRM, saved in the outbox along with the Feedback row */
+const ratings = () =>
+  mockFeedbackRepository.create.mock.calls
+    .flatMap(([, outbox]: [unknown, OutboxFor | undefined]) =>
+      outbox ? outbox(1) : [],
+    )
+    .filter(
+      (message) => message.pattern === InternalContextOptions.FEEDBACK_RECEIVED,
+    )
+    .map(({ payload }) => payload);
+/** Failures recorded on the patient's message */
+const errors = () =>
+  mockLoggingService.messageProcessed.mock.calls
+    .map(([data]: [{ msgError?: string }]) => data)
+    .filter((data) => data.msgError);
 
 describe('MessageReceivedUseCase', () => {
   let useCase: MessageReceivedUseCase;
@@ -149,11 +161,14 @@ describe('MessageReceivedUseCase', () => {
           contactNumber,
         );
         expect(feedbackRepository.create).toHaveBeenCalledTimes(1);
-        expect(feedbackRepository.create).toHaveBeenCalledWith({
-          appointmentId: lastLogFeedback.appointmentId,
-          type: FeedbackType.APPOINTMENT_FEEDBACK,
-          rating: parseInt(rating),
-        });
+        expect(feedbackRepository.create).toHaveBeenCalledWith(
+          {
+            appointmentId: lastLogFeedback.appointmentId,
+            type: FeedbackType.APPOINTMENT_FEEDBACK,
+            rating: parseInt(rating),
+          },
+          expect.any(Function),
+        );
         expect(loggingService.messageProcessed).toHaveBeenCalledTimes(1);
         expect(loggingService.messageProcessed).toHaveBeenCalledWith(
           {
@@ -170,16 +185,35 @@ describe('MessageReceivedUseCase', () => {
             contact: '+55' + contactNumber,
           }),
         );
-        expect(loggingService.eventProcessed).not.toHaveBeenCalled(); // No error logging
-        // The rating goes to the CRM in the same transaction as the reply.
+        expect(errors()).toEqual([]);
+        // The rating goes to the CRM in the same transaction as the
+        // Feedback row, and the reply with the outcome of the message.
         expect(ratings()).toEqual([
           { appointmentId: lastLogFeedback.appointmentId, rating: 4 },
         ]);
         expect(published().map(({ queue }) => queue)).toEqual([
           QueuesEnum.MESSAGE_WORKER,
-          QueuesEnum.INTEGRATIONS,
         ]);
         expect(mockOutboxRelay.nudge).toHaveBeenCalledTimes(1);
+      });
+
+      it('keeps the rating for the CRM when saving the outcome fails', async () => {
+        jest.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+        const error = new Error('db down');
+        mockLoggingService.getLastLogByContactInfo.mockResolvedValueOnce(
+          lastLogFeedback,
+        );
+        mockFeedbackRepository.create.mockResolvedValueOnce(1);
+        mockLoggingService.messageProcessed.mockRejectedValueOnce(error);
+
+        await useCase.execute({ ...receivedMessageData, Body: '5' });
+
+        expect(ratings()).toEqual([
+          { appointmentId: lastLogFeedback.appointmentId, rating: 5 },
+        ]);
+        expect(errors()).toEqual([
+          { id: receivedMessageData.eventId, msgError: `${error}` },
+        ]);
       });
 
       it('should handle an out-of-range rating ("7"), log, and emit validation error message', async () => {
@@ -209,7 +243,7 @@ describe('MessageReceivedUseCase', () => {
             contact: '+55' + contactNumber,
           }),
         );
-        expect(loggingService.eventProcessed).not.toHaveBeenCalled();
+        expect(errors()).toEqual([]);
       });
     });
 
@@ -256,7 +290,7 @@ describe('MessageReceivedUseCase', () => {
             contact: '+55' + contactNumber,
           }),
         );
-        expect(loggingService.eventProcessed).not.toHaveBeenCalled();
+        expect(errors()).toEqual([]);
       });
 
       it('should process negative confirmation ("não"), cancel appointment, log, and emit cancellation message', async () => {
@@ -296,7 +330,7 @@ describe('MessageReceivedUseCase', () => {
             contact: '+55' + contactNumber,
           }),
         );
-        expect(loggingService.eventProcessed).not.toHaveBeenCalled();
+        expect(errors()).toEqual([]);
       });
 
       it('should hand an unclear answer ("talvez") to the assistant with the reminder', async () => {
@@ -396,8 +430,9 @@ describe('MessageReceivedUseCase', () => {
       expect(errorLog.mock.calls.flat().join('\n')).not.toContain(
         error.message,
       );
-      expect(loggingService.eventProcessed).toHaveBeenCalledTimes(1);
-      expect(loggingService.eventProcessed).toHaveBeenCalledWith({
+      // A message status, not an event one: the row is a patient's message.
+      expect(loggingService.messageProcessed).toHaveBeenCalledTimes(1);
+      expect(loggingService.messageProcessed).toHaveBeenCalledWith({
         id: receivedMessageData.eventId,
         msgError: `${error}`,
       });
@@ -408,7 +443,6 @@ describe('MessageReceivedUseCase', () => {
       expect(
         appointmentRepository.cancelAppointmentById,
       ).not.toHaveBeenCalled();
-      expect(loggingService.messageProcessed).not.toHaveBeenCalled();
       expect(sent()).toEqual([]);
     });
 
@@ -435,7 +469,7 @@ describe('MessageReceivedUseCase', () => {
           followUp,
         });
         expect(sent()).toEqual([]);
-        expect(loggingService.eventProcessed).not.toHaveBeenCalled();
+        expect(errors()).toEqual([]);
       };
 
       it('hands the question to the assistant when the contact has no history', async () => {
@@ -588,7 +622,7 @@ describe('MessageReceivedUseCase', () => {
         await useCase.execute({ ...receivedMessageData, Body: 'Oi?' });
 
         expect(errorLog).toHaveBeenCalled();
-        expect(loggingService.eventProcessed).toHaveBeenCalledWith({
+        expect(loggingService.messageProcessed).toHaveBeenLastCalledWith({
           id: receivedMessageData.eventId,
           msgError: `${error}`,
         });

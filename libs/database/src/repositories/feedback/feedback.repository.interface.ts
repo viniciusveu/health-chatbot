@@ -1,5 +1,7 @@
 import type { Feedback } from '../../generated/prisma/client';
+import type { OutboxFor } from '../outbox/outbox.repository.interface';
 
 export interface FeedbackRepositoryInterface {
-  create(data: Feedback): Promise<number>;
+  /** With `outbox`, its messages are saved in the same transaction. */
+  create(data: Feedback, outbox?: OutboxFor): Promise<number>;
 }

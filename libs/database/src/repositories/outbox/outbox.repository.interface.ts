@@ -7,6 +7,12 @@ export interface OutboxMessageInput {
   payload: Record<string, unknown>;
 }
 
+/**
+ * Messages to publish once a row is saved, built from the new row's id. The
+ * repository writes them in the same transaction as the row.
+ */
+export type OutboxFor = (id: number) => OutboxMessageInput[];
+
 /** A message a relay claimed and is about to publish. */
 export interface PendingOutboxMessage extends OutboxMessageInput {
   id: number;

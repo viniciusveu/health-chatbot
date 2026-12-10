@@ -1,13 +1,11 @@
 import { LogDto } from '@app/shared/dtos';
 import type {
   LoggingRepositoryInterface,
-  OutboxFor,
   StatusCondition,
 } from './logging.repository.interface';
+import type { OutboxFor } from '../outbox/outbox.repository.interface';
+import { saveOutbox } from '../outbox/outbox.repository.prisma';
 import { PrismaService } from '@app/database/prisma.service';
-import type { Prisma } from '../../generated/prisma/client';
-
-type Transaction = Prisma.TransactionClient;
 
 export class LoggingRepositoryPrisma implements LoggingRepositoryInterface {
   constructor(private readonly prisma: PrismaService) {}
@@ -66,20 +64,4 @@ export class LoggingRepositoryPrisma implements LoggingRepositoryInterface {
     });
     return log as LogDto | null;
   }
-}
-
-async function saveOutbox(
-  tx: Transaction,
-  messages: ReturnType<OutboxFor>,
-): Promise<void> {
-  if (messages.length === 0) {
-    return;
-  }
-  await tx.outboxMessage.createMany({
-    data: messages.map(({ queue, pattern, payload }) => ({
-      queue,
-      pattern,
-      payload: payload as object,
-    })),
-  });
 }

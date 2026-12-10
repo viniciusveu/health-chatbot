@@ -2,9 +2,9 @@ import { Injectable } from '@nestjs/common';
 import { KnexService } from '@app/database/knex.service';
 import type {
   LoggingRepositoryInterface,
-  OutboxFor,
   StatusCondition,
 } from './logging.repository.interface';
+import type { OutboxFor } from '../outbox/outbox.repository.interface';
 import { OUTBOX_NEEDS_PRISMA } from '../outbox/outbox.repository.knex';
 import { LogDto } from '@app/shared/dtos';
 
@@ -28,7 +28,7 @@ export class LoggingRepositoryKnex implements LoggingRepositoryInterface {
     if (outbox) {
       throw new Error(OUTBOX_NEEDS_PRISMA);
     }
-    await this.knexService.db('msgLogging').update(id, data);
+    await this.knexService.db('msgLogging').where({ id }).update(data);
   }
 
   async updateIfStatus(
