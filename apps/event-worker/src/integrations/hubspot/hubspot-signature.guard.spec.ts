@@ -90,6 +90,14 @@ describe('HubSpotSignatureGuard', () => {
     ).toBe(true);
   });
 
+  it('rejects every request while the client secret is not configured', () => {
+    const guard = buildGuard({ HUBSPOT_CLIENT_SECRET: '' });
+
+    expect(() =>
+      guard.canActivate(buildContext(signedHeaders({ secret: '' }))),
+    ).toThrow(UnauthorizedException);
+  });
+
   it('rejects a request without signature headers', () => {
     expect(() => buildGuard().canActivate(buildContext({}))).toThrow(
       UnauthorizedException,

@@ -83,6 +83,15 @@ export class HubSpotSignatureGuard implements CanActivate {
     const signature = request.header('x-hubspot-signature-v3');
     const timestamp = request.header('x-hubspot-request-timestamp');
 
+    // Without a secret, anyone could sign with the empty key: the webhook
+    // stays closed until HubSpot is configured.
+    const clientSecret = this.configService
+      .get<string>('HUBSPOT_CLIENT_SECRET')
+      ?.trim();
+    if (!clientSecret) {
+      throw this.reject('HUBSPOT_CLIENT_SECRET is not configured');
+    }
+
     if (!signature || !timestamp) {
       throw this.reject('Missing HubSpot signature headers');
     }
@@ -93,7 +102,7 @@ export class HubSpotSignatureGuard implements CanActivate {
     }
 
     const expected = computeHubSpotSignatureV3(
-      this.configService.getOrThrow<string>('HUBSPOT_CLIENT_SECRET'),
+      clientSecret,
       request.method,
       this.resolvePublicUrl(request),
       request.rawBody?.toString('utf8') ?? '',

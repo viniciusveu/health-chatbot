@@ -1,0 +1,11 @@
+# Build context of the Nest images. Secrets and local builds stay out of the
+# image layers; the containers read .env through the bind mount at runtime.
+.git
+.env
+.env.*
+!.env.example
+node_modules
+dist
+coverage
+apps/assistant/.venv
+**/__pycache__

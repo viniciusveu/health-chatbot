@@ -16,7 +16,8 @@ async function bootstrap() {
 
   await app.startAllMicroservices();
 
-  const port = process.env.MESSAGE_WORKER_PORT || 3000;
+  // 4000, so it does not clash with event-worker (3000) on the same host.
+  const port = process.env.MESSAGE_WORKER_PORT || 4000;
   await app.listen(port);
 
   console.log(`MessageWorker HTTP server running on port ${port}`);

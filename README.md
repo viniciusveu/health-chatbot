@@ -108,7 +108,7 @@ sequenceDiagram
   that cannot be answered at all are parked in a queue for an operator.
 - The HubSpot write-back consumes one event at a time with manual acks, so a backlog respects
   HubSpot's rate limits and two ratings for the same appointment land in order.
-- Queues are durable and messages persistent, so a broker restart loses nothing in flight.
+- Queues are durable and messages persistent, so queued messages survive a broker restart.
 
 **Security**
 - Twilio (`X-Twilio-Signature`) and HubSpot webhooks are rejected unless correctly signed.
@@ -139,17 +139,26 @@ sequenceDiagram
 Requirements: Docker, Node.js 22, and [uv](https://docs.astral.sh/uv/) for the assistant.
 
 ```bash
-cp .env.example .env              # fill in GOOGLE_API_KEY, Twilio and (optionally) HubSpot
+cp .env.example .env              # fill in GOOGLE_API_KEY and Twilio; HubSpot is optional
 docker network create chatbot_net # first time only
 docker compose up --build -d
+
+# Create the tables, then add a sample appointment for your own WhatsApp number
+# (area code and number, without +55). The seed prints the appointment id.
+docker compose run --rm chatbot-core npx prisma db push
+docker compose run --rm -e SEED_PATIENT_PHONE=11999999999 chatbot-core npx prisma db seed
+
 docker compose run --rm assistant-worker assistant-ingest   # embed the knowledge base
 ```
 
 - The REST API (`event-worker`) listens on `http://localhost:3000`. [`requests.http`](requests.http)
-  has ready-made calls: log in, then emit events.
+  has ready-made calls: log in, then emit events for the seeded appointment.
 - Twilio's incoming-message webhook goes to `message-worker` at
-  `http://localhost:4000/messages/webhook`. Expose it with a tunnel and set `TWILIO_WEBHOOK_URL`
-  to the public URL.
+  `http://localhost:4000/messages/webhook`. Expose it with a tunnel, configure the full URL in
+  the Twilio console, and set `TWILIO_WEBHOOK_URL` to that same URL, path included
+  (`https://<tunnel-host>/messages/webhook`): Twilio signs that exact URL.
+- Dry run without any external service: `NODE_ENV=test` mocks the Twilio send and
+  `LLM_PROVIDER=fake` replaces the LLM, so the whole flow runs and is logged in `MessageLog`.
 - HubSpot setup (pipeline, properties and webhook subscription) is described in
   [docs/hubspot.md](docs/hubspot.md).
 
@@ -186,9 +195,10 @@ docs/               integration guides
 - **Outbox pattern.** A service publishes an event after writing to the database. A broker
   outage between those two steps loses the event: the HubSpot rating sync, for example, is
   only logged. A transactional outbox would close that gap.
-- **Most Nest consumers auto-acknowledge** (Nest's RabbitMQ default). The Python assistant and
-  the HubSpot write-back use manual acks; extending that, with a dead-letter consumer, to
-  every queue is the next step.
+- **Most Nest consumers auto-acknowledge** (Nest's RabbitMQ default), and their messages
+  expire after 120 s without a dead-letter consumer, so a long outage of a Nest service drops
+  what was waiting for it. The Python assistant and the HubSpot write-back already use manual
+  acks and longer-lived or handed-off dead letters; the other queues are the next step.
 - **Conversation state** is derived from the last outbound message. A dedicated conversation
   table would make multi-step flows explicit.
 - **Data protection.** Messages and assistant questions can contain health data (sensitive under

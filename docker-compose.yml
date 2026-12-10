@@ -3,6 +3,10 @@ services:
   rabbitmq:
     container_name: rabbitmq
     image: rabbitmq:3-management-alpine
+    # RabbitMQ stores its data per node name (rabbit@<hostname>). A fixed
+    # hostname keeps durable queues and persistent messages across a
+    # recreated container.
+    hostname: rabbitmq
     restart: unless-stopped
     ports:
       - "5672:5672"
@@ -36,14 +40,19 @@ services:
     build:
       context: .
       dockerfile: ./apps/chatbot-core/Dockerfile
+    restart: unless-stopped # retries until RabbitMQ and PostgreSQL accept connections
     environment:
       - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672
+      - DB_TYPE=prisma
+      - DATABASE_URL=postgresql://postgres:postgres@postgres:5432/health_chatbot
     networks:
       - chatbot_net
     volumes:
       - .:/usr/src/app
+      - /usr/src/app/node_modules # keep the image's dependencies, not the host's
     depends_on:
       - rabbitmq
+      - postgres
 
   event-worker:
     container_name: event-worker
@@ -52,14 +61,19 @@ services:
       dockerfile: ./apps/event-worker/Dockerfile
     ports:
       - "3000:3000"
+    restart: unless-stopped # retries until RabbitMQ and PostgreSQL accept connections
     environment:
       - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672
+      - DB_TYPE=prisma
+      - DATABASE_URL=postgresql://postgres:postgres@postgres:5432/health_chatbot
     networks:
       - chatbot_net
     volumes:
       - .:/usr/src/app
+      - /usr/src/app/node_modules # keep the image's dependencies, not the host's
     depends_on:
       - rabbitmq
+      - postgres
 
   message-worker:
     container_name: message-worker
@@ -68,15 +82,20 @@ services:
       dockerfile: ./apps/message-worker/Dockerfile
     ports:
       - "4000:4000"
+    restart: unless-stopped # retries until RabbitMQ and PostgreSQL accept connections
     environment:
       - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672
+      - DB_TYPE=prisma
+      - DATABASE_URL=postgresql://postgres:postgres@postgres:5432/health_chatbot
       - MESSAGE_WORKER_PORT=4000
     networks:
       - chatbot_net
     volumes:
       - .:/usr/src/app
+      - /usr/src/app/node_modules # keep the image's dependencies, not the host's
     depends_on:
       - rabbitmq
+      - postgres
 
   assistant-worker:
     container_name: assistant-worker
