@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
 import { lastValueFrom } from 'rxjs';
+import { describeError, stackFrames } from '@app/shared/helpers';
 
 @Injectable()
 export class QueueClient implements OnModuleInit, OnModuleDestroy {
@@ -18,8 +19,13 @@ export class QueueClient implements OnModuleInit, OnModuleDestroy {
 
   async emit(pattern: string, data: any): Promise<void> {
     try {
-      Logger.log(`📤 Emitting pattern "${pattern}"`);
-      Logger.log('📦 Payload:', JSON.stringify(data));
+      // Not the payload: it carries patients' numbers and messages.
+      const eventId = data?.eventId;
+      Logger.log(
+        eventId === undefined
+          ? `📤 Emitting pattern "${pattern}"`
+          : `📤 Emitting pattern "${pattern}" (event ${eventId})`,
+      );
 
       // emit() returns an Observable that completes once RabbitMQ confirms
       // the publish. Awaiting it surfaces broker errors to the caller
@@ -28,7 +34,10 @@ export class QueueClient implements OnModuleInit, OnModuleDestroy {
         defaultValue: undefined,
       });
     } catch (error) {
-      Logger.error('❌ Error emitting event to queue:', error);
+      Logger.error(
+        `❌ Error emitting "${pattern}" to the queue: ${describeError(error)}`,
+        stackFrames(error),
+      );
       throw error;
     }
   }

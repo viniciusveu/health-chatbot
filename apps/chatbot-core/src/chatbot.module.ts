@@ -9,8 +9,9 @@ import { AppointmentCreatedUseCase } from './application/use-cases/appointment-c
 import { ConfirmAppointmentUseCase } from './application/use-cases/confirm-appointment.use-case';
 import { MessageReceivedUseCase } from './application/use-cases/message-received.use-case';
 import { QueueModule } from '@app/queue';
-import { APP_INTERCEPTOR } from '@nestjs/core';
+import { APP_FILTER, APP_INTERCEPTOR } from '@nestjs/core';
 import { LoggingInterceptor } from '@app/logging/logging.interceptor';
+import { RedactedExceptionFilter } from '@app/logging/redacted-exception.filter';
 import { LoggingModule } from '@app/logging';
 import { GetAppointmentFeedbackUseCase } from './application/use-cases/get-appointment-feedback.use-case';
 import { FeedbackRepository } from './infrastructure/repositories/feedback.repository';
@@ -65,6 +66,10 @@ const USE_CASES = [
     {
       provide: APP_INTERCEPTOR,
       useClass: LoggingInterceptor,
+    },
+    {
+      provide: APP_FILTER,
+      useClass: RedactedExceptionFilter,
     },
     ...USE_CASES,
   ],

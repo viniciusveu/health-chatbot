@@ -6,7 +6,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { HubSpotClient, type HubSpotRecord } from '@app/hubspot';
 import { ContextOptions } from '@app/shared/enums';
-import { isIdString } from '@app/shared/helpers';
+import { describeError, isIdString } from '@app/shared/helpers';
 import { EventWorkerService } from '../../event-worker.service';
 import type {
   HubSpotWebhookEvent,
@@ -130,7 +130,9 @@ export class HubSpotWebhookService {
         }
       } catch (error) {
         failures++;
-        this.logger.error(`HubSpot event ${event.eventId} failed: ${error}`);
+        this.logger.error(
+          `HubSpot event ${event.eventId} failed (${describeError(error)})`,
+        );
       }
     }
 
@@ -165,7 +167,9 @@ export class HubSpotWebhookService {
       ]);
       return new Map(deals.map((deal) => [deal.id, deal]));
     } catch (error) {
-      this.logger.error(`Could not read deals from HubSpot: ${error}`);
+      this.logger.error(
+        `Could not read deals from HubSpot (${describeError(error)})`,
+      );
       throw new ServiceUnavailableException('HubSpot API unavailable');
     }
   }

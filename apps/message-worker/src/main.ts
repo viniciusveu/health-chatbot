@@ -9,10 +9,15 @@ async function bootstrap() {
   const app = await NestFactory.create(MessageWorkerModule);
   app.useGlobalInterceptors(new LoggingInterceptor());
 
-  app.connectMicroservice<MicroserviceOptions>({
-    transport: Transport.RMQ,
-    options: generateQueueOptions(QueuesEnum.MESSAGE_WORKER),
-  });
+  app.connectMicroservice<MicroserviceOptions>(
+    {
+      transport: Transport.RMQ,
+      options: generateQueueOptions(QueuesEnum.MESSAGE_WORKER),
+    },
+    // The RabbitMQ handler gets the same global filter and interceptor as the
+    // webhook; a hybrid app does not share them by default.
+    { inheritAppConfig: true },
+  );
 
   await app.startAllMicroservices();
 

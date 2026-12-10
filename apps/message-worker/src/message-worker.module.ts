@@ -6,6 +6,8 @@ import { QueuesEnum } from '@app/shared/enums';
 import { QueueModule } from '@app/queue';
 import { LoggingModule } from '@app/logging';
 import { TwilioService } from './twilio.service';
+import { APP_FILTER } from '@nestjs/core';
+import { RedactedExceptionFilter } from '@app/logging/redacted-exception.filter';
 
 @Module({
   imports: [
@@ -14,6 +16,13 @@ import { TwilioService } from './twilio.service';
     LoggingModule,
   ],
   controllers: [MessageWorkerController],
-  providers: [MessageWorkerService, TwilioService],
+  providers: [
+    MessageWorkerService,
+    TwilioService,
+    {
+      provide: APP_FILTER,
+      useClass: RedactedExceptionFilter,
+    },
+  ],
 })
 export class MessageWorkerModule {}

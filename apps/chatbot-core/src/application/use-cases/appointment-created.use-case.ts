@@ -1,13 +1,16 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { TextGenerator } from '../ports/text-generator.port';
 import { EventDataDto, MessageDataDto } from '@app/shared/dtos';
 import { InternalContextOptions } from '@app/shared/enums';
+import { describeError, stackFrames } from '@app/shared/helpers';
 import { AppointmentRepository } from '../../infrastructure/repositories/appointment.repository';
 import { QueueClient } from '@app/queue';
 import { LoggingService } from '@app/logging';
 
 @Injectable()
 export class AppointmentCreatedUseCase {
+  private readonly logger = new Logger(AppointmentCreatedUseCase.name);
+
   constructor(
     private readonly appointmentRepository: AppointmentRepository,
     private readonly loggingService: LoggingService,
@@ -56,7 +59,11 @@ export class AppointmentCreatedUseCase {
         ),
       );
     } catch (error) {
-      console.log(error);
+      // The full error goes to MessageLog: it can quote the patient's data.
+      this.logger.error(
+        `Event ${data.eventId} failed (${describeError(error)})`,
+        stackFrames(error),
+      );
       await this.loggingService.eventProcessed({
         id: data.eventId,
         msgError: `${error}`,

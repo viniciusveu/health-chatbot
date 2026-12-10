@@ -45,4 +45,33 @@ describe('QueueClient', () => {
       client.emit('appointment-created', { eventId: 1 }),
     ).rejects.toThrow(brokerError);
   });
+
+  it('logs the pattern and event id, never the payload', async () => {
+    const payload = {
+      eventId: 7,
+      contact: '5511999990000',
+      message: 'estou com dor no peito',
+    };
+    const failure = Object.assign(
+      new Error(`could not route ${JSON.stringify(payload)}`),
+      { code: 'ECONNRESET' },
+    );
+    const { client } = buildClient(throwError(() => failure));
+
+    await expect(client.emit('send-message', payload)).rejects.toThrow();
+
+    expect(Logger.log).toHaveBeenCalledWith(
+      '📤 Emitting pattern "send-message" (event 7)',
+    );
+    expect(Logger.error).toHaveBeenCalledWith(
+      '❌ Error emitting "send-message" to the queue: Error ECONNRESET',
+      expect.stringContaining('at '),
+    );
+    const logged = JSON.stringify([
+      (Logger.log as jest.Mock).mock.calls,
+      (Logger.error as jest.Mock).mock.calls,
+    ]);
+    expect(logged).not.toContain(payload.contact);
+    expect(logged).not.toContain(payload.message);
+  });
 });

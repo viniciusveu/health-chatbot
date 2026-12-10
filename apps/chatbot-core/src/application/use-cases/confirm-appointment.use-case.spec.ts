@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { ConfirmAppointmentUseCase } from './confirm-appointment.use-case'; // Import the target use case
 import { AppointmentRepository } from '../../infrastructure/repositories/appointment.repository';
@@ -24,8 +25,12 @@ const mockGenerativeAI = {
   generateContent: jest.fn(),
 };
 
-// Spy on console.log
-const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+// The use case logs the error's class and stack frames, not its message,
+// which can quote the patient's data.
+const errorLogSpy = jest
+  .spyOn(Logger.prototype, 'error')
+  .mockImplementation(() => {});
+const loggedText = () => errorLogSpy.mock.calls.flat().join('\n');
 
 describe('ConfirmAppointmentUseCase', () => {
   let useCase: ConfirmAppointmentUseCase; // Type updated
@@ -146,8 +151,8 @@ describe('ConfirmAppointmentUseCase', () => {
         expectedMessageData,
       );
 
-      // 5. Check console log was NOT called
-      expect(consoleLogSpy).not.toHaveBeenCalled();
+      // 5. Check nothing was logged as an error
+      expect(errorLogSpy).not.toHaveBeenCalled();
     });
 
     it('should log error if appointment is not found', async () => {
@@ -164,8 +169,11 @@ describe('ConfirmAppointmentUseCase', () => {
       expect(mockAppointmentRepository.getAppointmentById).toHaveBeenCalledWith(
         eventData.appointmentId,
       );
-      expect(consoleLogSpy).toHaveBeenCalledTimes(1);
-      expect(consoleLogSpy).toHaveBeenCalledWith(expect.any(Error));
+      expect(errorLogSpy).toHaveBeenCalledTimes(1);
+      expect(errorLogSpy).toHaveBeenCalledWith(
+        `Event ${eventData.eventId} failed (Error)`,
+        expect.stringContaining('at '),
+      );
       expect(mockLoggingService.eventProcessed).toHaveBeenCalledTimes(1);
       expect(mockLoggingService.eventProcessed).toHaveBeenCalledWith({
         id: eventData.eventId,
@@ -194,8 +202,12 @@ describe('ConfirmAppointmentUseCase', () => {
         mockAppointmentRepository.getAppointmentById,
       ).toHaveBeenCalledTimes(1);
       expect(mockGenerativeAI.generateContent).toHaveBeenCalledTimes(1);
-      expect(consoleLogSpy).toHaveBeenCalledTimes(1);
-      expect(consoleLogSpy).toHaveBeenCalledWith(genAiError);
+      expect(errorLogSpy).toHaveBeenCalledTimes(1);
+      expect(errorLogSpy).toHaveBeenCalledWith(
+        `Event ${eventData.eventId} failed (Error)`,
+        expect.stringContaining('at '),
+      );
+      expect(loggedText()).not.toContain(genAiError.message);
       expect(mockLoggingService.eventProcessed).toHaveBeenCalledTimes(1);
       expect(mockLoggingService.eventProcessed).toHaveBeenCalledWith({
         id: eventData.eventId,
@@ -227,8 +239,12 @@ describe('ConfirmAppointmentUseCase', () => {
       ).toHaveBeenCalledTimes(1);
       expect(mockGenerativeAI.generateContent).toHaveBeenCalledTimes(1);
       expect(mockLoggingService.eventProcessed).toHaveBeenCalledTimes(2); // Success (failed) + Error
-      expect(consoleLogSpy).toHaveBeenCalledTimes(1);
-      expect(consoleLogSpy).toHaveBeenCalledWith(loggingError);
+      expect(errorLogSpy).toHaveBeenCalledTimes(1);
+      expect(errorLogSpy).toHaveBeenCalledWith(
+        `Event ${eventData.eventId} failed (Error)`,
+        expect.stringContaining('at '),
+      );
+      expect(loggedText()).not.toContain(loggingError.message);
       expect(mockLoggingService.eventProcessed).toHaveBeenNthCalledWith(2, {
         id: eventData.eventId,
         msgError: `${loggingError}`,
@@ -260,8 +276,12 @@ describe('ConfirmAppointmentUseCase', () => {
       expect(mockGenerativeAI.generateContent).toHaveBeenCalledTimes(1);
       expect(mockLoggingService.eventProcessed).toHaveBeenCalledTimes(2); // Success + Error
       expect(mockQueueClient.emit).toHaveBeenCalledTimes(1); // Called before throwing
-      expect(consoleLogSpy).toHaveBeenCalledTimes(1);
-      expect(consoleLogSpy).toHaveBeenCalledWith(emitError);
+      expect(errorLogSpy).toHaveBeenCalledTimes(1);
+      expect(errorLogSpy).toHaveBeenCalledWith(
+        `Event ${eventData.eventId} failed (Error)`,
+        expect.stringContaining('at '),
+      );
+      expect(loggedText()).not.toContain(emitError.message);
       expect(mockLoggingService.eventProcessed).toHaveBeenNthCalledWith(2, {
         id: eventData.eventId,
         msgError: `${emitError}`,
