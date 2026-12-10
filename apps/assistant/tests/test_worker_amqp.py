@@ -48,6 +48,18 @@ async def wait_for_message(channel, queue_name: str, timeout: float = 5.0):
     raise AssertionError(f"nothing arrived on {queue_name}")
 
 
+async def wait_for_record(interactions, event_id: int, timeout: float = 5.0):
+    """The worker records the interaction after it publishes the reply (see
+    QuestionHandler), so the reply can arrive first. Leaving the scenario then
+    would close the channel under the worker before it records."""
+    deadline = asyncio.get_running_loop().time() + timeout
+    while event_id not in interactions.rows:
+        if asyncio.get_running_loop().time() >= deadline:
+            raise AssertionError(f"event {event_id} was not recorded")
+        await asyncio.sleep(0.01)
+    return interactions.rows[event_id]
+
+
 @asynccontextmanager
 async def scenario(
     message: aio_pika.Message,
@@ -86,13 +98,13 @@ def test_answers_a_question_published_by_chatbot_core():
         question = aio_pika.Message(nest_packet("assistant-question", QUESTION))
         async with scenario(question) as (admin, interactions):
             reply = await wait_for_message(admin, MESSAGE_WORKER_QUEUE)
+            await wait_for_record(interactions, 7)
 
         assert json.loads(reply.body) == {
             "pattern": "send-message",
             "data": {"message": "Sim, 8 horas.", "contact": "+5511999999999", "eventId": 7},
         }
         assert reply.delivery_mode == aio_pika.DeliveryMode.PERSISTENT
-        assert 7 in interactions.rows
 
     asyncio.run(run())
 
@@ -132,8 +144,9 @@ def test_hands_off_a_question_that_expired_in_the_queue():
         question = aio_pika.Message(nest_packet("assistant-question", QUESTION), expiration=0.1)
         async with scenario(question, consume_questions=False) as (admin, interactions):
             reply = await wait_for_message(admin, MESSAGE_WORKER_QUEUE)
+            interaction = await wait_for_record(interactions, 7)
 
         assert json.loads(reply.body)["data"]["message"] == HANDOFF_MESSAGE
-        assert interactions.rows[7].handoff_reason == "assistant_unavailable"
+        assert interaction.handoff_reason == "assistant_unavailable"
 
     asyncio.run(run())
