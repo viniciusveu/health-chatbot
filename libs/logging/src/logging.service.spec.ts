@@ -117,6 +117,71 @@ describe('LoggingService', () => {
     });
   });
 
+  describe('claimMessage', () => {
+    it('moves a patient message from received to processing, only if still received', async () => {
+      (mockLoggingRepository.updateIfStatus as jest.Mock).mockResolvedValue(
+        true,
+      );
+
+      await expect(service.claimMessage(8)).resolves.toBe(true);
+      expect(mockLoggingRepository.updateIfStatus).toHaveBeenCalledWith(
+        8,
+        { in: [LogStatus.MESSAGE_RECEIVED] },
+        { status: LogStatus.MESSAGE_PROCESSING },
+      );
+    });
+  });
+
+  describe('claimSend', () => {
+    it('claims a send from any status before sending', async () => {
+      (mockLoggingRepository.updateIfStatus as jest.Mock).mockResolvedValue(
+        false,
+      );
+
+      await expect(service.claimSend(9)).resolves.toBe(false);
+      expect(mockLoggingRepository.updateIfStatus).toHaveBeenCalledWith(
+        9,
+        { notIn: [LogStatus.MESSAGE_SENDING, LogStatus.MESSAGE_SENT] },
+        { status: LogStatus.MESSAGE_SENDING },
+      );
+    });
+  });
+
+  describe('outbox messages with an update', () => {
+    it.each([
+      ['eventProcessed', LogStatus.EVENT_PROCESSED],
+      ['messageProcessed', LogStatus.MESSAGE_PROCESSED],
+    ] as const)(
+      '%s saves them in the same transaction',
+      async (method, status) => {
+        const outbox = jest.fn();
+
+        await service[method]({ id: 7 }, outbox);
+
+        expect(mockLoggingRepository.update).toHaveBeenCalledWith(
+          7,
+          expect.objectContaining({ status }),
+          outbox,
+        );
+      },
+    );
+
+    it('messageReceived saves them with the new row', async () => {
+      const outbox = jest.fn();
+      (mockLoggingRepository.create as jest.Mock).mockResolvedValue(3);
+
+      await service.messageReceived(
+        { from: 'whatsapp:+55', body: 'oi' },
+        outbox,
+      );
+
+      expect(mockLoggingRepository.create).toHaveBeenCalledWith(
+        expect.objectContaining({ status: LogStatus.MESSAGE_RECEIVED }),
+        outbox,
+      );
+    });
+  });
+
   describe('claimEvent', () => {
     it('moves the event from received to processing, only if still received', async () => {
       (mockLoggingRepository.updateIfStatus as jest.Mock).mockResolvedValue(
@@ -126,7 +191,7 @@ describe('LoggingService', () => {
       await expect(service.claimEvent(7)).resolves.toBe(true);
       expect(mockLoggingRepository.updateIfStatus).toHaveBeenCalledWith(
         7,
-        LogStatus.EVENT_RECEIVED,
+        { in: [LogStatus.EVENT_RECEIVED] },
         { status: LogStatus.EVENT_PROCESSING },
       );
     });
@@ -412,16 +477,6 @@ describe('LoggingService', () => {
       expect(mockLoggingRepository.findByIdempotencyKey).toHaveBeenCalledWith(
         'event:crm-evt-1',
       );
-    });
-
-    it('should release the key and record the error when an event fails', async () => {
-      await service.eventFailed({ id: 7, msgError: 'broker unavailable' });
-
-      expect(mockLoggingRepository.update).toHaveBeenCalledWith(7, {
-        type: LogType.ERROR,
-        msgError: 'broker unavailable',
-        idempotencyKey: null,
-      });
     });
   });
 });

@@ -18,11 +18,12 @@ describe('ChatbotController', () => {
   let appointmentCreatedUseCase: AppointmentCreatedUseCase;
   let messageReceivedUseCase: MessageReceivedUseCase;
   let getAppointmentFeedbackUseCase: GetAppointmentFeedbackUseCase;
-  const loggingService = { claimEvent: jest.fn() };
+  const loggingService = { claimEvent: jest.fn(), claimMessage: jest.fn() };
 
   beforeEach(async () => {
     jest.clearAllMocks();
     loggingService.claimEvent.mockResolvedValue(true);
+    loggingService.claimMessage.mockResolvedValue(true);
 
     const app: TestingModule = await Test.createTestingModule({
       controllers: [ChatbotController],
@@ -88,7 +89,21 @@ describe('ChatbotController', () => {
         Body: 'body',
       };
       await chatbotController.messageReceived(message);
+      expect(loggingService.claimMessage).toHaveBeenCalledWith(123);
       expect(messageReceivedUseCase.execute).toHaveBeenCalledWith(message);
+    });
+
+    it('skips a patient message another delivery already claimed', async () => {
+      loggingService.claimMessage.mockResolvedValue(false);
+
+      await chatbotController.messageReceived({
+        eventId: 123,
+        From: 'from',
+        Body: 'body',
+      });
+
+      expect(loggingService.claimEvent).not.toHaveBeenCalled();
+      expect(messageReceivedUseCase.execute).not.toHaveBeenCalled();
     });
   });
 

@@ -1,7 +1,6 @@
 import { LoggingService } from '@app/logging';
-import { OutboxRelay } from '@app/outbox';
+import { chatbotEvent, OutboxRelay } from '@app/outbox';
 import { EventDataDto, LogDto } from '@app/shared/dtos';
-import { QueuesEnum } from '@app/shared/enums';
 import { Injectable, Logger } from '@nestjs/common';
 
 export interface EmitEventResult {
@@ -65,16 +64,12 @@ export class EventWorkerService {
         // can carry others (an eventId of its own included), and they must
         // not reach the queue.
         (id) => [
-          {
-            queue: QueuesEnum.CHATBOT,
-            pattern: event,
-            payload: {
-              eventId: id,
-              event,
-              appointmentId: data.appointmentId,
-              patientId: data.patientId,
-            } satisfies EventDataDto,
-          },
+          chatbotEvent({
+            eventId: id,
+            event,
+            appointmentId: data.appointmentId,
+            patientId: data.patientId,
+          }),
         ],
       );
     } catch (error) {

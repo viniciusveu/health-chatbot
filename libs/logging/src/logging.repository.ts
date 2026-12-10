@@ -1,4 +1,8 @@
-import type { LoggingRepositoryInterface, OutboxFor } from '@app/database';
+import type {
+  LoggingRepositoryInterface,
+  OutboxFor,
+  StatusCondition,
+} from '@app/database';
 import { Injectable } from '@nestjs/common';
 import { RepositoryFactory } from '@app/database/repository.factory';
 import { LogDto } from '@app/shared/dtos';
@@ -7,9 +11,13 @@ import { LogDto } from '@app/shared/dtos';
 export class LoggingRepository implements LoggingRepositoryInterface {
   constructor(private readonly repositoryFactory: RepositoryFactory) {}
 
-  async update(id: number, data: Partial<LogDto>): Promise<void> {
+  async update(
+    id: number,
+    data: Partial<LogDto>,
+    outbox?: OutboxFor,
+  ): Promise<void> {
     const repo = this.repositoryFactory.getLoggingRepository();
-    await repo.update(id, data);
+    await (outbox ? repo.update(id, data, outbox) : repo.update(id, data));
   }
 
   create(data: Partial<LogDto>, outbox?: OutboxFor): Promise<number> {
@@ -19,7 +27,7 @@ export class LoggingRepository implements LoggingRepositoryInterface {
 
   updateIfStatus(
     id: number,
-    status: string,
+    status: StatusCondition,
     data: Partial<LogDto>,
   ): Promise<boolean> {
     const repo = this.repositoryFactory.getLoggingRepository();

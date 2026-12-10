@@ -1,7 +1,6 @@
 import { LoggingService } from '@app/logging';
-import { QueueClient } from '@app/queue';
+import { messageReceived, OutboxRelay } from '@app/outbox';
 import { MessageDataDto } from '@app/shared/dtos';
-import { InternalContextOptions } from '@app/shared/enums';
 import { describeError, stackFrames } from '@app/shared/helpers';
 import { Injectable, Logger } from '@nestjs/common';
 import { TwilioService } from './twilio.service';
@@ -13,12 +12,23 @@ export class MessageWorkerService {
 
   constructor(
     private readonly loggingService: LoggingService,
-    private readonly queueClient: QueueClient,
+    private readonly outboxRelay: OutboxRelay,
     private readonly twilioService: TwilioService,
     private readonly configService: ConfigService,
   ) {}
 
   async sendMessage(data: MessageDataDto): Promise<void> {
+    // The outbox delivers at least once, and a patient must not get the
+    // same WhatsApp twice: only the first copy is sent.
+    if (!Number.isInteger(data.eventId)) {
+      this.logger.warn('Message to send without a valid eventId, skipped');
+      return;
+    }
+    if (!(await this.loggingService.claimSend(data.eventId))) {
+      this.logger.warn(`Event ${data.eventId} was already sent, copy skipped`);
+      return;
+    }
+
     // The event id only: the payload holds the patient's number and message.
     this.logger.log(`Sending message for event ${data.eventId}`);
 
@@ -62,6 +72,10 @@ export class MessageWorkerService {
    * Twilio retries a webhook when it does not get a timely answer, so the
    * same patient reply can arrive more than once. MessageSid identifies the
    * inbound message and is used as idempotency key.
+   *
+   * The message and its event for chatbot-core are saved in one
+   * transaction (outbox), so Twilio gets its 200 even while RabbitMQ is
+   * down, and the message is not lost.
    */
   async receiveMessage(
     From: string,
@@ -84,13 +98,11 @@ export class MessageWorkerService {
       return;
     }
 
-    let eventId: number;
     try {
-      eventId = await this.loggingService.messageReceived({
-        body: Body,
-        from: From,
-        idempotencyKey,
-      });
+      await this.loggingService.messageReceived(
+        { body: Body, from: From, idempotencyKey },
+        (eventId) => [messageReceived({ eventId, From, Body })],
+      );
     } catch (error) {
       // A concurrent delivery of the same message may have won the race.
       if (await this.isDuplicate(idempotencyKey)) {
@@ -100,19 +112,8 @@ export class MessageWorkerService {
       throw error;
     }
 
-    try {
-      await this.queueClient.emit(InternalContextOptions.MESSAGE_RECEIVED, {
-        From,
-        Body,
-        eventId,
-      });
-    } catch (error) {
-      await this.loggingService.eventFailed({
-        id: eventId,
-        msgError: `${error}`,
-      });
-      throw error;
-    }
+    // Publishes now instead of at the relay's next poll.
+    this.outboxRelay.nudge();
   }
 
   private async isDuplicate(idempotencyKey?: string): Promise<boolean> {

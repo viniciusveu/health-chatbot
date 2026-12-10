@@ -8,6 +8,8 @@ import { LoggingInterceptor } from '@app/logging/logging.interceptor';
 async function bootstrap() {
   const app = await NestFactory.create(MessageWorkerModule);
   app.useGlobalInterceptors(new LoggingInterceptor());
+  // On SIGTERM, lets the outbox relay finish its message in flight.
+  app.enableShutdownHooks();
 
   app.connectMicroservice<MicroserviceOptions>(
     {
