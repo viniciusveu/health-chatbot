@@ -3,14 +3,14 @@ import { ConfigService } from '@nestjs/config';
 import { TextGenerator } from '../../../application/ports/text-generator.port';
 import {
   ANTHROPIC_EFFORTS,
-  AnthropicEffort,
+  type AnthropicEffort,
   AnthropicTextGenerator,
 } from './anthropic.text-generator';
 import { FakeTextGenerator } from './fake.text-generator';
 import { GeminiTextGenerator } from './gemini.text-generator';
 import {
   OPENAI_REASONING_EFFORTS,
-  OpenAIReasoningEffort,
+  type OpenAIReasoningEffort,
   OpenAITextGenerator,
 } from './openai.text-generator';
 

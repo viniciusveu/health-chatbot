@@ -2,7 +2,7 @@ import { Body, Controller, Post, UseGuards } from '@nestjs/common';
 import { MessageWorkerService } from './message-worker.service';
 import { EventPattern } from '@nestjs/microservices';
 import { InternalContextOptions } from '@app/shared/enums';
-import { MessageDataDto, ReceivedMessageDto } from '@app/shared/dtos';
+import { MessageDataDto, type ReceivedMessageDto } from '@app/shared/dtos';
 import { TwilioSignatureGuard } from './guards/twilio-signature.guard';
 
 @Controller('messages')

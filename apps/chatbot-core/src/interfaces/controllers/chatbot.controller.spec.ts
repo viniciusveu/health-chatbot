@@ -3,7 +3,7 @@ import { ChatbotController } from './chatbot.controller';
 import { ConfirmAppointmentUseCase } from '../../application/use-cases/confirm-appointment.use-case';
 import { AppointmentCreatedUseCase } from '../../application/use-cases/appointment-created.use-case';
 import { MessageReceivedUseCase } from '../../application/use-cases/message-received.use-case';
-import { EventDataDto, ReceivedMessageDto } from '@app/shared/dtos';
+import { EventDataDto, type ReceivedMessageDto } from '@app/shared/dtos';
 import { ContextOptions } from '@app/shared/enums';
 import { GetAppointmentFeedbackUseCase } from '../../application/use-cases/get-appointment-feedback.use-case';
 

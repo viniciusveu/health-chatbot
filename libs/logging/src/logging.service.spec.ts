@@ -4,7 +4,7 @@ import { LoggingRepository } from './logging.repository';
 import { LogDto } from '@app/shared/dtos';
 import { LogType, LogStatus, ContextOptions } from '@app/shared/enums';
 import { RepositoryFactory } from '@app/database/repository.factory';
-import { LoggingRepositoryInterface } from '@app/database';
+import type { LoggingRepositoryInterface } from '@app/database';
 
 describe('LoggingService', () => {
   let service: LoggingService;

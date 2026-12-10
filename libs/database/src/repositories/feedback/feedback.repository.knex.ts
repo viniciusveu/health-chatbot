@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { FeedbackRepositoryInterface } from './feedback.repository.interface';
+import type { FeedbackRepositoryInterface } from './feedback.repository.interface';
 import { KnexService } from '@app/database/knex.service';
 
 @Injectable()

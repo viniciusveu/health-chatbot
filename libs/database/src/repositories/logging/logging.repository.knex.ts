@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { KnexService } from '@app/database/knex.service';
-import { LoggingRepositoryInterface } from './logging.repository.interface';
+import type { LoggingRepositoryInterface } from './logging.repository.interface';
 import { LogDto } from '@app/shared/dtos';
 
 @Injectable()

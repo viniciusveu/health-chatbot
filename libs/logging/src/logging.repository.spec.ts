@@ -1,7 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { LoggingRepository } from './logging.repository';
 import { RepositoryFactory } from '@app/database/repository.factory';
-import { LoggingRepositoryInterface } from '@app/database';
+import type { LoggingRepositoryInterface } from '@app/database';
 import { LogDto } from '@app/shared/dtos';
 import { ContextOptions } from '@app/shared/enums';
 

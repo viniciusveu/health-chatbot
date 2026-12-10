@@ -1,4 +1,4 @@
-import { retryWithBackoff, RetryOptions } from '@app/shared/helpers';
+import { retryWithBackoff, type RetryOptions } from '@app/shared/helpers';
 
 const ERROR_SUMMARY_LENGTH = 300;
 

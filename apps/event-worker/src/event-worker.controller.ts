@@ -8,7 +8,10 @@ import {
   Post,
   UseGuards,
 } from '@nestjs/common';
-import { EmitEventResult, EventWorkerService } from './event-worker.service';
+import {
+  type EmitEventResult,
+  EventWorkerService,
+} from './event-worker.service';
 import { EventDataDto } from '@app/shared/dtos';
 import { JwtAuthGuard } from '@app/auth';
 

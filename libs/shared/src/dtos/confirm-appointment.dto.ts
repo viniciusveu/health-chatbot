@@ -1,4 +1,4 @@
-import { PatientData } from '../interfaces';
+import type { PatientData } from '../interfaces';
 
 export interface ConfirmAppointmentDto {
   patientId: string;

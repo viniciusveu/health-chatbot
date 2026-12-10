@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { RepositoryFactory } from '@app/database/repository.factory';
-import { FeedbackRepositoryInterface } from '@app/database/repositories/feedback/feedback.repository.interface';
+import type { FeedbackRepositoryInterface } from '@app/database/repositories/feedback/feedback.repository.interface';
 import { Feedback } from '@prisma/client';
 
 @Injectable()

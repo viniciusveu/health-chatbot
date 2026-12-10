@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
 import { lastValueFrom } from 'rxjs';
-import { AssistantQuestionDto } from '@app/shared/dtos';
+import type { AssistantQuestionDto } from '@app/shared/dtos';
 import { InternalContextOptions, QueueClientsEnum } from '@app/shared/enums';
 
 /**

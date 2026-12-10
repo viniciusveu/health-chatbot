@@ -1,4 +1,4 @@
-import { LoggingRepositoryInterface } from '@app/database';
+import type { LoggingRepositoryInterface } from '@app/database';
 import { Injectable } from '@nestjs/common';
 import { RepositoryFactory } from '@app/database/repository.factory';
 import { LogDto } from '@app/shared/dtos';

@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { HubSpotClient } from '@app/hubspot';
-import { FeedbackReceivedDto } from '@app/shared/dtos';
+import type { FeedbackReceivedDto } from '@app/shared/dtos';
 import { DEFAULT_APPOINTMENT_ID_PROPERTY } from './hubspot-webhook.service';
 
 const DEFAULT_RATING_PROPERTY = 'patient_rating';

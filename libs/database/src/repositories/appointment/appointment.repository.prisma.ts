@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma.service';
-import { AppointmentRepositoryInterface } from './appointment.repository.interface';
+import type { AppointmentRepositoryInterface } from './appointment.repository.interface';
 import { AppointmentStatus } from '@app/shared/enums/appointment-status.enum';
 
 @Injectable()

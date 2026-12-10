@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { HubSpotClient } from '@app/hubspot';
-import { FeedbackReceivedDto } from '@app/shared/dtos';
+import type { FeedbackReceivedDto } from '@app/shared/dtos';
 import { HubSpotFeedbackSyncService } from './hubspot-feedback-sync.service';
 
 jest.spyOn(Logger.prototype, 'log').mockImplementation(() => {});

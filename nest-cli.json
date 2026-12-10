@@ -4,8 +4,8 @@
   "sourceRoot": "apps/chatbot-core/src",
   "compilerOptions": {
     "deleteOutDir": true,
-    "webpack": true,
-    "tsConfigPath": "apps/chatbot-core/tsconfig.app.json"
+    "tsConfigPath": "apps/chatbot-core/tsconfig.app.json",
+    "builder": "rspack"
   },
   "monorepo": true,
   "root": "apps/chatbot-core",
