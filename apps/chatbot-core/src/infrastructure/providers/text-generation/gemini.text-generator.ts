@@ -1,4 +1,6 @@
+import { RetryOptions } from '@app/shared/helpers';
 import { TextGenerator } from '../../../application/ports/text-generator.port';
+import { postLlmJson } from './llm-http';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const GEMINI_API_URL = 'https://generativelanguage.googleapis.com/v1beta';
@@ -9,6 +11,7 @@ export interface GeminiOptions {
   model?: string;
   baseUrl?: string;
   timeoutMs?: number;
+  retry?: Partial<RetryOptions>;
 }
 
 interface GenerateContentResponse {
@@ -33,28 +36,18 @@ export class GeminiTextGenerator extends TextGenerator {
   }
 
   async generateContent(prompt: string): Promise<string> {
-    const response = await fetch(
-      `${this.baseUrl}/models/${encodeURIComponent(this.model)}:generateContent`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          // In a header, not the query string, so the key never shows up in
-          // URLs, proxies or logged request objects.
-          'x-goog-api-key': this.options.apiKey,
-        },
-        body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
-        signal: AbortSignal.timeout(this.timeoutMs),
-      },
-    );
+    const label = `Gemini ${this.model}`;
+    const json = await postLlmJson<GenerateContentResponse>({
+      label,
+      url: `${this.baseUrl}/models/${encodeURIComponent(this.model)}:generateContent`,
+      // In a header, not the query string, so the key never shows up in
+      // URLs, proxies or logged request objects.
+      headers: { 'x-goog-api-key': this.options.apiKey },
+      body: { contents: [{ parts: [{ text: prompt }] }] },
+      timeoutMs: this.timeoutMs,
+      retry: this.options.retry,
+    });
 
-    if (!response.ok) {
-      throw new Error(
-        `Gemini ${this.model} responded ${response.status}: ${await response.text()}`,
-      );
-    }
-
-    const json = (await response.json()) as GenerateContentResponse;
     const candidate = json.candidates?.[0];
     const text = candidate?.content?.parts
       ?.map((part) => part.text ?? '')
@@ -64,7 +57,12 @@ export class GeminiTextGenerator extends TextGenerator {
     if (!text) {
       const reason =
         json.promptFeedback?.blockReason ?? candidate?.finishReason ?? 'empty';
-      throw new Error(`Gemini ${this.model} returned no text (${reason})`);
+      throw new Error(`${label} returned no text (${reason})`);
+    }
+    // MAX_TOKENS, SAFETY, RECITATION...: the text stops mid-sentence, and a
+    // patient must not get half a message.
+    if (candidate?.finishReason && candidate.finishReason !== 'STOP') {
+      throw new Error(`${label} stopped early (${candidate.finishReason})`);
     }
 
     return text;

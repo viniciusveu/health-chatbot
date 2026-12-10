@@ -9,18 +9,19 @@ export type LlmProvider = (typeof LLM_PROVIDERS)[number];
 
 /**
  * Picks the adapter from LLM_PROVIDER. Without it, tests (NODE_ENV=test) use
- * the fake and everything else uses Gemini. An unknown value fails at
- * startup instead of at the first patient message.
+ * the fake and everything else uses Gemini. An unknown value or a missing
+ * API key fails at startup instead of at the first patient message.
  */
 export function createTextGenerator(config: ConfigService): TextGenerator {
-  const provider =
-    config.get<string>('LLM_PROVIDER') ||
-    (config.get<string>('NODE_ENV') === 'test' ? 'fake' : 'gemini');
+  const provider = (
+    config.get<string>('LLM_PROVIDER')?.trim() ||
+    (config.get<string>('NODE_ENV') === 'test' ? 'fake' : 'gemini')
+  ).toLowerCase();
 
   switch (provider) {
     case 'gemini':
       return new GeminiTextGenerator({
-        apiKey: config.getOrThrow<string>('GOOGLE_API_KEY'),
+        apiKey: requireSetting(config, 'GOOGLE_API_KEY', provider),
         model: config.get<string>('GEMINI_MODEL'),
       });
     case 'fake':
@@ -30,6 +31,19 @@ export function createTextGenerator(config: ConfigService): TextGenerator {
         `Unknown LLM_PROVIDER "${provider}". Use one of: ${LLM_PROVIDERS.join(', ')}`,
       );
   }
+}
+
+/** Like getOrThrow, but an empty value (`KEY=` in .env) also fails. */
+function requireSetting(
+  config: ConfigService,
+  key: string,
+  provider: string,
+): string {
+  const value = config.get<string>(key)?.trim();
+  if (!value) {
+    throw new Error(`${key} is required for LLM_PROVIDER=${provider}`);
+  }
+  return value;
 }
 
 export const textGeneratorProvider: Provider = {

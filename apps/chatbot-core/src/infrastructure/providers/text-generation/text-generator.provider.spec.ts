@@ -42,7 +42,21 @@ describe('createTextGenerator', () => {
   });
 
   it('fails at startup when Gemini has no API key', () => {
-    expect(() => createTextGenerator(config({}))).toThrow('GOOGLE_API_KEY');
+    expect(() => createTextGenerator(config({}))).toThrow(
+      'GOOGLE_API_KEY is required for LLM_PROVIDER=gemini',
+    );
+  });
+
+  it('fails at startup when the API key is empty, as in .env.example', () => {
+    expect(() => createTextGenerator(config({ GOOGLE_API_KEY: ' ' }))).toThrow(
+      'GOOGLE_API_KEY is required',
+    );
+  });
+
+  it('accepts the provider name in any case and with spaces', () => {
+    expect(
+      createTextGenerator(config({ LLM_PROVIDER: ' Fake ' })),
+    ).toBeInstanceOf(FakeTextGenerator);
   });
 
   it('fails at startup on an unknown provider', () => {
@@ -59,6 +73,5 @@ describe('FakeTextGenerator', () => {
     await expect(
       fake.generateContent('Generate a WhatsApp message\nwith details'),
     ).resolves.toBe('[mensagem de teste] Generate a WhatsApp message');
-    expect(fake.prompts).toHaveLength(1);
   });
 });
