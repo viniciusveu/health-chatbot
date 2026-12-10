@@ -173,6 +173,21 @@ describe('HubSpotWebhookService', () => {
     expect(result.ignored).toBe(1);
   });
 
+  it.each([' 42', '42 ', '042', '0'])(
+    'skips the non-canonical appointment id %p, which the rating sync could not find',
+    async (appointmentId) => {
+      const { service, hubSpotClient, eventWorkerService } = buildService();
+      hubSpotClient.batchReadDeals.mockResolvedValue([
+        deal('10', 'closedwon', appointmentId),
+      ]);
+
+      const result = await service.handle([stageChange()]);
+
+      expect(eventWorkerService.emitEvent).not.toHaveBeenCalled();
+      expect(result.ignored).toBe(1);
+    },
+  );
+
   it('uses the configured appointment id property', async () => {
     const { service, hubSpotClient, eventWorkerService } = buildService({
       HUBSPOT_APPOINTMENT_ID_PROPERTY: 'clinic_appointment_id',

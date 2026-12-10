@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import {
   CONFIRMATION_FOLLOW_UP,
@@ -6,6 +7,7 @@ import {
   parseConfirmation,
 } from './message-received.use-case';
 import { AssistantGateway } from '../../infrastructure/providers/assistant.gateway';
+import { IntegrationsGateway } from '../../infrastructure/providers/integrations.gateway';
 import { AppointmentRepository } from '../../infrastructure/repositories/appointment.repository';
 import { FeedbackRepository } from '../../infrastructure/repositories/feedback.repository';
 import { LoggingService } from '@app/logging';
@@ -34,6 +36,10 @@ const mockLoggingService = {
 
 const mockQueueClient = {
   emit: jest.fn(),
+};
+
+const mockIntegrationsGateway = {
+  feedbackReceived: jest.fn(),
 };
 
 const mockAssistantGateway = {
@@ -89,6 +95,10 @@ describe('MessageReceivedUseCase', () => {
         {
           provide: QueueClient,
           useValue: mockQueueClient,
+        },
+        {
+          provide: IntegrationsGateway,
+          useValue: mockIntegrationsGateway,
         },
         {
           provide: AssistantGateway,
@@ -159,6 +169,35 @@ describe('MessageReceivedUseCase', () => {
           }),
         );
         expect(loggingService.eventProcessed).not.toHaveBeenCalled(); // No error logging
+        expect(mockIntegrationsGateway.feedbackReceived).toHaveBeenCalledWith({
+          appointmentId: lastLogFeedback.appointmentId,
+          rating: 4,
+        });
+      });
+
+      it('still thanks the patient when the rating cannot be published to the CRM', async () => {
+        const errorLog = jest
+          .spyOn(Logger.prototype, 'error')
+          .mockImplementation(() => {});
+        mockLoggingService.getLastLogByContactInfo.mockResolvedValueOnce(
+          lastLogFeedback,
+        );
+        mockIntegrationsGateway.feedbackReceived.mockRejectedValueOnce(
+          new Error('broker down'),
+        );
+
+        await useCase.execute({ ...receivedMessageData, Body: '5' });
+
+        expect(feedbackRepository.create).toHaveBeenCalledTimes(1);
+        expect(errorLog).toHaveBeenCalledWith(
+          expect.stringContaining('appointment 123'),
+        );
+        expect(queueClient.emit).toHaveBeenCalledWith(
+          InternalContextOptions.SEND_MESSAGE,
+          expect.objectContaining({ message: 'Obrigado pela avaliação.' }),
+        );
+        expect(loggingService.eventProcessed).not.toHaveBeenCalled();
+        errorLog.mockRestore();
       });
 
       it('should handle an out-of-range rating ("7"), log, and emit validation error message', async () => {
@@ -178,6 +217,7 @@ describe('MessageReceivedUseCase', () => {
           contactNumber,
         );
         expect(feedbackRepository.create).not.toHaveBeenCalled(); // Should not create feedback
+        expect(mockIntegrationsGateway.feedbackReceived).not.toHaveBeenCalled();
         expect(loggingService.messageProcessed).toHaveBeenCalledTimes(1);
         expect(queueClient.emit).toHaveBeenCalledTimes(1);
         expect(queueClient.emit).toHaveBeenCalledWith(
