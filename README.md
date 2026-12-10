@@ -1,5 +1,5 @@
 [![CI](https://github.com/viniciusveu/health-chatbot/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/viniciusveu/health-chatbot/actions/workflows/ci.yml)
-![Node.js](https://img.shields.io/badge/Node.js-22-339933)
+![Node.js](https://img.shields.io/badge/Node.js-26-339933)
 ![NestJS](https://img.shields.io/badge/NestJS-11-E0234E)
 ![Python](https://img.shields.io/badge/Python-3.14-3776AB)
 ![License](https://img.shields.io/badge/license-MIT-blue)
@@ -142,7 +142,7 @@ sequenceDiagram
 
 ## Running locally
 
-Requirements: Docker, Node.js 22, and [uv](https://docs.astral.sh/uv/) for the assistant.
+Requirements: Docker, Node.js 26 (see `.nvmrc`), and [uv](https://docs.astral.sh/uv/) for the assistant.
 
 ```bash
 cp .env.example .env              # fill in GOOGLE_API_KEY and Twilio; HubSpot is optional
