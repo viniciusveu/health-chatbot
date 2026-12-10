@@ -7,11 +7,7 @@ import { DEFAULT_APPOINTMENT_ID_PROPERTY } from './hubspot-webhook.service';
 const DEFAULT_RATING_PROPERTY = 'patient_rating';
 
 export type FeedbackSyncResult =
-  | 'updated'
-  | 'no_deal'
-  | 'ambiguous'
-  | 'invalid'
-  | 'disabled';
+  'updated' | 'no_deal' | 'ambiguous' | 'invalid' | 'disabled';
 
 /**
  * Writes the patient's rating back to the HubSpot deal of the appointment,
