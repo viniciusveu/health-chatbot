@@ -1,3 +1,5 @@
+# Log in first and paste the access token here. The appointment id comes from
+# the seed (npx prisma db seed prints it); replace "2" below if yours differs.
 @token = seu_token
 
 ###

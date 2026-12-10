@@ -4,7 +4,7 @@
   "description": "",
   "author": "vinicius vedovotto",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "scripts": {
     "build": "nest build",
     "build:all": "nest build chatbot-core && nest build event-worker && nest build message-worker",
@@ -98,6 +98,7 @@
     }
   },
   "prisma": {
-    "schema": "libs/database/prisma/schema.prisma"
+    "schema": "libs/database/prisma/schema.prisma",
+    "seed": "ts-node --transpile-only libs/database/prisma/seed.ts"
   }
 }
