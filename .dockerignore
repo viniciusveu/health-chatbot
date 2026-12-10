@@ -6,6 +6,8 @@
 !.env.example
 node_modules
 dist
+# Generated in the image by `npx prisma generate`, from the schema it holds.
+libs/database/src/generated
 coverage
 apps/assistant/.venv
 **/__pycache__

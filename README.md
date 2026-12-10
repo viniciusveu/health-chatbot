@@ -1,6 +1,7 @@
 [![CI](https://github.com/viniciusveu/health-chatbot/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/viniciusveu/health-chatbot/actions/workflows/ci.yml)
 ![Node.js](https://img.shields.io/badge/Node.js-26-339933)
 ![NestJS](https://img.shields.io/badge/NestJS-12-E0234E)
+![Prisma](https://img.shields.io/badge/Prisma-7-2D3748)
 ![Python](https://img.shields.io/badge/Python-3.14-3776AB)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
@@ -147,7 +148,7 @@ Requirements: Docker, Node.js 26 (see `.nvmrc`), and [uv](https://docs.astral.sh
 ```bash
 cp .env.example .env              # fill in GOOGLE_API_KEY and Twilio; HubSpot is optional
 docker network create chatbot_net # first time only
-docker compose up --build -d
+docker compose up --build -d -V   # -V: fresh dependencies and Prisma client from the new image
 
 # Create the tables, then add a sample appointment for your own WhatsApp number
 # (area code and number, without +55). The seed prints the appointment id.

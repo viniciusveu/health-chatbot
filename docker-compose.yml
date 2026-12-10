@@ -50,6 +50,7 @@ services:
     volumes:
       - .:/usr/src/app
       - /usr/src/app/node_modules # keep the image's dependencies, not the host's
+      - /usr/src/app/libs/database/src/generated # and the image's Prisma client (see README: -V)
     depends_on:
       - rabbitmq
       - postgres
@@ -71,6 +72,7 @@ services:
     volumes:
       - .:/usr/src/app
       - /usr/src/app/node_modules # keep the image's dependencies, not the host's
+      - /usr/src/app/libs/database/src/generated # and the image's Prisma client (see README: -V)
     depends_on:
       - rabbitmq
       - postgres
@@ -93,6 +95,7 @@ services:
     volumes:
       - .:/usr/src/app
       - /usr/src/app/node_modules # keep the image's dependencies, not the host's
+      - /usr/src/app/libs/database/src/generated # and the image's Prisma client (see README: -V)
     depends_on:
       - rabbitmq
       - postgres

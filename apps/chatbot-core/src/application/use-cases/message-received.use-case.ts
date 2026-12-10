@@ -14,7 +14,7 @@ import {
 } from '@app/shared/dtos';
 import { FeedbackRepository } from '../../infrastructure/repositories/feedback.repository';
 import { FeedbackType } from '@app/shared/enums/feedback-type.enum';
-import { Feedback } from '@prisma/client';
+import type { Feedback } from '@app/database';
 import { AppointmentRepository } from '../../infrastructure/repositories/appointment.repository';
 import { IntegrationsGateway } from '../../infrastructure/providers/integrations.gateway';
 import { AssistantGateway } from '../../infrastructure/providers/assistant.gateway';

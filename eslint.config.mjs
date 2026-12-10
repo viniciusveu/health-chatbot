@@ -5,7 +5,14 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default defineConfig(
-  { ignores: ['dist/**', 'coverage/**', 'apps/assistant/**'] },
+  {
+    ignores: [
+      'dist/**',
+      'coverage/**',
+      'apps/assistant/**',
+      'libs/database/src/generated/**',
+    ],
+  },
   tseslint.configs.recommended,
   prettierRecommended,
   {
