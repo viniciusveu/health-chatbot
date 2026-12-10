@@ -6,6 +6,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { HubSpotClient, type HubSpotRecord } from '@app/hubspot';
 import { ContextOptions } from '@app/shared/enums';
+import { isIdString } from '@app/shared/helpers';
 import { EventWorkerService } from '../../event-worker.service';
 import type {
   HubSpotWebhookEvent,
@@ -104,7 +105,9 @@ export class HubSpotWebhookService {
       // instead of failing the batch and making HubSpot retry for 24 hours.
       // Only the plain form is accepted ("42", not " 42" or "042"): the
       // rating is written back by searching the deal for exactly that text.
-      if (!appointmentId || !/^[1-9]\d*$/.test(appointmentId)) {
+      // It must also fit the database column, or the insert would fail the
+      // batch on every retry.
+      if (!isIdString(appointmentId)) {
         this.logger.warn(
           `Deal ${event.objectId} has no valid "${this.appointmentIdProperty}" (a number without spaces or leading zeros): ${appointmentId}`,
         );

@@ -13,14 +13,23 @@ async function errorsFor(appointmentId: unknown): Promise<string[]> {
 }
 
 describe('EventDataDto', () => {
-  it.each(['1', '42', '1000000'])('accepts appointmentId %p', async (id) => {
+  it.each(['1', '42', '2147483647'])('accepts appointmentId %p', async (id) => {
     expect(await errorsFor(id)).toEqual([]);
   });
 
-  it.each(['abc', '', '0', '042', '-1', '1.5', ' 42', '42 ', 42])(
-    'rejects appointmentId %p',
-    async (id) => {
-      expect(await errorsFor(id)).toEqual(['appointmentId']);
-    },
-  );
+  it.each([
+    'abc',
+    '',
+    '0',
+    '042',
+    '-1',
+    '1.5',
+    ' 42',
+    '42 ',
+    '2147483648',
+    '99999999999',
+    42,
+  ])('rejects appointmentId %p', async (id) => {
+    expect(await errorsFor(id)).toEqual(['appointmentId']);
+  });
 });
