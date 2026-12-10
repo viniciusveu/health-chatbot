@@ -5,10 +5,11 @@ uv run assistant-ask "precisa de jejum para exame de colesterol?"
 
 import argparse
 
-from assistant.agent.generator import GeminiAnswerGenerator
+from assistant.agent.generator import make_answer_generator
 from assistant.agent.graph import build_graph
 from assistant.config import Settings
-from assistant.knowledge.embeddings import GeminiEmbedder
+from assistant.knowledge.embeddings import make_embedder
+from assistant.knowledge.ingest import warn_if_index_stale
 from assistant.knowledge.store import KnowledgeStore
 
 
@@ -18,14 +19,13 @@ def main() -> None:
     args = parser.parse_args()
 
     settings = Settings()
-    embedder = GeminiEmbedder(
-        settings.embedding_model, settings.embedding_dimensions, settings.google_api_key
-    )
+    embedder = make_embedder(settings)
     store = KnowledgeStore.connect(settings.database_url, settings.embedding_dimensions)
     try:
+        warn_if_index_stale(settings.knowledge_base_dir, store, embedder)
         graph = build_graph(
             retrieve=lambda q: store.search(embedder.embed_query(q), settings.retrieval_top_k),
-            generator=GeminiAnswerGenerator(settings.chat_model, settings.google_api_key),
+            generator=make_answer_generator(settings),
             score_threshold=settings.handoff_score_threshold,
         )
         result = graph.invoke({"question": args.question})

@@ -18,7 +18,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from assistant.config import Settings
-from assistant.knowledge.embeddings import GeminiEmbedder
+from assistant.knowledge.embeddings import make_embedder
+from assistant.knowledge.ingest import warn_if_index_stale
 from assistant.knowledge.store import KnowledgeStore, SearchResult
 
 
@@ -200,12 +201,12 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    embedder = GeminiEmbedder(
-        settings.embedding_model, settings.embedding_dimensions, settings.google_api_key
-    )
+    embedder = make_embedder(settings)
     store = KnowledgeStore.connect(settings.database_url, settings.embedding_dimensions)
     cases = load_cases(args.cases)
     try:
+        # Metrics from a stale index would calibrate the threshold on the wrong vectors.
+        warn_if_index_stale(settings.knowledge_base_dir, store, embedder)
         report = evaluate(
             cases,
             lambda question: store.search(embedder.embed_query(question), limit=args.k),
@@ -215,12 +216,12 @@ def main() -> None:
 
         if args.agent:
             # Imported here so retrieval-only runs do not need the chat model.
-            from assistant.agent.generator import GeminiAnswerGenerator
+            from assistant.agent.generator import make_answer_generator
             from assistant.agent.graph import build_graph
 
             graph = build_graph(
                 retrieve=lambda q: store.search(embedder.embed_query(q), settings.retrieval_top_k),
-                generator=GeminiAnswerGenerator(settings.chat_model, settings.google_api_key),
+                generator=make_answer_generator(settings),
                 score_threshold=settings.handoff_score_threshold,
             )
             agent_report = evaluate_agent(cases, lambda q: graph.invoke({"question": q}))

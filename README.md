@@ -122,8 +122,12 @@ sequenceDiagram
   unknown provider or a misspelled effort level fails at boot instead of at the first patient
   message. Rate limits, 5xx and timeouts are retried with backoff, and a reply cut off by the
   token limit is never sent.
-- RAG over Markdown documents. Each section is a chunk, embedded with `gemini-embedding-001`
-  at 768 dimensions and stored in pgvector with an HNSW index.
+- RAG over Markdown documents. Each section is a chunk, embedded at 768 dimensions and stored
+  in pgvector with an HNSW index. The assistant picks its providers in `.env` too:
+  `CHAT_PROVIDER` (Gemini, Claude or OpenAI) for answers and `EMBEDDING_PROVIDER` (Gemini or
+  OpenAI) for search, through LangChain. At startup it checks, without an API call, that the
+  index was built with the current embedding model, since vectors from two models are not
+  comparable.
 - A LangGraph state machine applies deterministic emergency guardrails (SAMU 192) before any
   LLM call. It answers only when retrieval clears a calibrated threshold and the structured
   output cites sections that were actually retrieved. Otherwise it hands off and records the

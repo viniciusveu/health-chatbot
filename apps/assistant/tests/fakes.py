@@ -36,6 +36,9 @@ class InMemoryStore:
     def __init__(self):
         self.rows: dict[str, tuple[str, list[float]]] = {}
 
+    def stored_dimensions(self) -> int | None:
+        return len(next(iter(self.rows.values()))[1]) if self.rows else None
+
     def fingerprints(self) -> dict[str, str]:
         return {chunk_id: fingerprint for chunk_id, (fingerprint, _) in self.rows.items()}
 
