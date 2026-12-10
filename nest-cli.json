@@ -46,6 +46,15 @@
         "tsConfigPath": "apps/event-worker/tsconfig.app.json"
       }
     },
+    "hubspot": {
+      "type": "library",
+      "root": "libs/hubspot",
+      "entryFile": "index",
+      "sourceRoot": "libs/hubspot/src",
+      "compilerOptions": {
+        "tsConfigPath": "libs/hubspot/tsconfig.lib.json"
+      }
+    },
     "logging": {
       "type": "library",
       "root": "libs/logging",

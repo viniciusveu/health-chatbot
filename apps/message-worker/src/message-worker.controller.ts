@@ -1,8 +1,9 @@
-import { Body, Controller, Post } from '@nestjs/common';
+import { Body, Controller, Post, UseGuards } from '@nestjs/common';
 import { MessageWorkerService } from './message-worker.service';
 import { EventPattern } from '@nestjs/microservices';
 import { InternalContextOptions } from '@app/shared/enums';
 import { MessageDataDto, ReceivedMessageDto } from '@app/shared/dtos';
+import { TwilioSignatureGuard } from './guards/twilio-signature.guard';
 
 @Controller('messages')
 export class MessageWorkerController {
@@ -14,7 +15,12 @@ export class MessageWorkerController {
   }
 
   @Post('webhook')
+  @UseGuards(TwilioSignatureGuard)
   async receiveMessage(@Body() data: ReceivedMessageDto): Promise<void> {
-    await this.messageWorkerService.receiveMessage(data.From, data.Body);
+    await this.messageWorkerService.receiveMessage(
+      data.From,
+      data.Body,
+      data.MessageSid,
+    );
   }
 }

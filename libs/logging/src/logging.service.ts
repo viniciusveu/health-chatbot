@@ -17,10 +17,15 @@ export class LoggingService {
     }
   }
 
+  async findByIdempotencyKey(idempotencyKey: string): Promise<LogDto | null> {
+    return this.loggingRepository.findByIdempotencyKey(idempotencyKey);
+  }
+
   async eventReceived({
     appointmentId,
     contextType,
     msgError,
+    idempotencyKey,
   }: Partial<LogDto>): Promise<number> {
     try {
       const logToCreate: any = {
@@ -30,6 +35,10 @@ export class LoggingService {
         contextType,
         receivedAt: new Date(),
       };
+
+      if (idempotencyKey) {
+        logToCreate.idempotencyKey = idempotencyKey;
+      }
 
       if (msgError) {
         logToCreate.msgError = msgError;
@@ -90,6 +99,7 @@ export class LoggingService {
     from: string;
     body: string;
     msgError?: string;
+    idempotencyKey?: string;
   }): Promise<number> {
     try {
       const logToCreate: any = {
@@ -99,6 +109,10 @@ export class LoggingService {
         msgContent: msgData.body,
         receivedAt: new Date(),
       };
+
+      if (msgData.idempotencyKey) {
+        logToCreate.idempotencyKey = msgData.idempotencyKey;
+      }
 
       if (msgData.msgError) {
         logToCreate.msgError = msgData.msgError;
@@ -134,5 +148,18 @@ export class LoggingService {
     } catch (error) {
       throw new Error(error);
     }
+  }
+
+  /**
+   * Records that an incoming event or message could not be handed to the
+   * queue, and frees its idempotency key so a retry from the sender is
+   * processed instead of being discarded as a duplicate.
+   */
+  async eventFailed({ id, msgError }: Partial<LogDto>): Promise<void> {
+    await this.loggingRepository.update(id, {
+      type: LogType.ERROR,
+      msgError,
+      idempotencyKey: null,
+    });
   }
 }
