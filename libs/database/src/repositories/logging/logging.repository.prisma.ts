@@ -1,5 +1,5 @@
 import { LogDto } from '@app/shared/dtos';
-import { LoggingRepositoryInterface } from './logging.repository.interface';
+import type { LoggingRepositoryInterface } from './logging.repository.interface';
 import { PrismaService } from '@app/database/prisma.service';
 
 export class LoggingRepositoryPrisma implements LoggingRepositoryInterface {

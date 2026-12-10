@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { HubSpotSignatureGuard } from './hubspot-signature.guard';
 import { HubSpotWebhookService } from './hubspot-webhook.service';
-import {
+import type {
   HubSpotWebhookEvent,
   HubSpotWebhookResult,
 } from './hubspot-webhook-event';

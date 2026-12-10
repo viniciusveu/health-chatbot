@@ -1,6 +1,6 @@
 import { Controller, Logger } from '@nestjs/common';
 import { Ctx, EventPattern, Payload, RmqContext } from '@nestjs/microservices';
-import { FeedbackReceivedDto } from '@app/shared/dtos';
+import type { FeedbackReceivedDto } from '@app/shared/dtos';
 import { InternalContextOptions } from '@app/shared/enums';
 import { HubSpotFeedbackSyncService } from './hubspot-feedback-sync.service';
 

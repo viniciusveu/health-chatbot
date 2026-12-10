@@ -1,5 +1,5 @@
 import { PrismaService } from '@app/database/prisma.service';
-import { FeedbackRepositoryInterface } from './feedback.repository.interface';
+import type { FeedbackRepositoryInterface } from './feedback.repository.interface';
 import { Feedback } from '@prisma/client';
 
 export class FeedbackRepositoryPrisma implements FeedbackRepositoryInterface {

@@ -1,7 +1,7 @@
 import { Injectable, Inject } from '@nestjs/common';
-import { AppointmentRepositoryInterface } from './repositories/appointment/appointment.repository.interface';
-import { LoggingRepositoryInterface } from './repositories/logging/logging.repository.interface';
-import { FeedbackRepositoryInterface } from './repositories/feedback/feedback.repository.interface';
+import type { AppointmentRepositoryInterface } from './repositories/appointment/appointment.repository.interface';
+import type { LoggingRepositoryInterface } from './repositories/logging/logging.repository.interface';
+import type { FeedbackRepositoryInterface } from './repositories/feedback/feedback.repository.interface';
 
 @Injectable()
 export class RepositoryFactory {

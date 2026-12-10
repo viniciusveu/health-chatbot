@@ -1,7 +1,7 @@
 import { ClientProxy } from '@nestjs/microservices';
 import { of, throwError } from 'rxjs';
 import { InternalContextOptions } from '@app/shared/enums';
-import { AssistantQuestionDto } from '@app/shared/dtos';
+import type { AssistantQuestionDto } from '@app/shared/dtos';
 import { AssistantGateway } from './assistant.gateway';
 
 describe('AssistantGateway', () => {

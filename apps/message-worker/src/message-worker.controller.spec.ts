@@ -1,7 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { MessageWorkerController } from './message-worker.controller';
 import { MessageWorkerService } from './message-worker.service';
-import { MessageDataDto, ReceivedMessageDto } from '@app/shared/dtos';
+import { MessageDataDto, type ReceivedMessageDto } from '@app/shared/dtos';
 import { TwilioSignatureGuard } from './guards/twilio-signature.guard';
 
 // Create a mock implementation for the MessageWorkerService

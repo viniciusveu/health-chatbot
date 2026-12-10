@@ -1,4 +1,4 @@
-import { RetryOptions } from '@app/shared/helpers';
+import type { RetryOptions } from '@app/shared/helpers';
 import { TextGenerator } from '../../../application/ports/text-generator.port';
 import { postLlmJson } from './llm-http';
 

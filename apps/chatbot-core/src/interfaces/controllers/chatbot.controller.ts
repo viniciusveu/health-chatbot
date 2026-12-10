@@ -1,7 +1,7 @@
 import { Controller } from '@nestjs/common';
 import { EventPattern, Payload } from '@nestjs/microservices';
 import { ContextOptions, InternalContextOptions } from '@app/shared/enums';
-import { EventDataDto, ReceivedMessageDto } from '@app/shared/dtos';
+import { EventDataDto, type ReceivedMessageDto } from '@app/shared/dtos';
 import { AppointmentCreatedUseCase } from '../../application/use-cases/appointment-created.use-case';
 import { ConfirmAppointmentUseCase } from '../../application/use-cases/confirm-appointment.use-case';
 import { MessageReceivedUseCase } from '../../application/use-cases/message-received.use-case';

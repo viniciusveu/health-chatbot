@@ -4,10 +4,10 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { HubSpotClient, HubSpotRecord } from '@app/hubspot';
+import { HubSpotClient, type HubSpotRecord } from '@app/hubspot';
 import { ContextOptions } from '@app/shared/enums';
 import { EventWorkerService } from '../../event-worker.service';
-import {
+import type {
   HubSpotWebhookEvent,
   HubSpotWebhookResult,
 } from './hubspot-webhook-event';

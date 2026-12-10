@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { AppointmentRepositoryInterface } from './appointment.repository.interface';
+import type { AppointmentRepositoryInterface } from './appointment.repository.interface';
 import { KnexService } from '../../knex.service';
 import { AppointmentStatus } from '@app/shared/enums';
 

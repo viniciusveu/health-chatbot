@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
 import { lastValueFrom, timeout } from 'rxjs';
-import { FeedbackReceivedDto } from '@app/shared/dtos';
+import type { FeedbackReceivedDto } from '@app/shared/dtos';
 import { InternalContextOptions, QueueClientsEnum } from '@app/shared/enums';
 
 /**

@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { HubSpotClient } from '@app/hubspot';
 import { ContextOptions } from '@app/shared/enums';
 import { EventWorkerService } from '../../event-worker.service';
-import { HubSpotWebhookEvent } from './hubspot-webhook-event';
+import type { HubSpotWebhookEvent } from './hubspot-webhook-event';
 import {
   HubSpotWebhookService,
   parseStageEvents,

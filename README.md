@@ -1,6 +1,6 @@
 [![CI](https://github.com/viniciusveu/health-chatbot/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/viniciusveu/health-chatbot/actions/workflows/ci.yml)
 ![Node.js](https://img.shields.io/badge/Node.js-26-339933)
-![NestJS](https://img.shields.io/badge/NestJS-11-E0234E)
+![NestJS](https://img.shields.io/badge/NestJS-12-E0234E)
 ![Python](https://img.shields.io/badge/Python-3.14-3776AB)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
@@ -176,6 +176,10 @@ npm run lint:check && npm run typecheck && npm run test:ci
 
 cd apps/assistant && uv sync && uv run pytest    # see apps/assistant/README.md for integration tests
 ```
+
+NestJS 12 ships as ESM, and Jest loads it only with `--experimental-vm-modules`. The npm scripts
+pass the flag; to run Jest another way (`npx jest <file>`, an IDE runner), set
+`NODE_OPTIONS=--experimental-vm-modules`.
 
 ## Repository layout
 
