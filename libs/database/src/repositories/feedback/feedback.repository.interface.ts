@@ -1,4 +1,4 @@
-import { Feedback } from '@prisma/client';
+import type { Feedback } from '../../generated/prisma/client';
 
 export interface FeedbackRepositoryInterface {
   create(data: Feedback): Promise<number>;

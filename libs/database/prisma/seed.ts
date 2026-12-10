@@ -9,9 +9,13 @@
  * area code and number, without +55 (chatbot-core adds it). Running the seed
  * again reuses the physician and the patient and adds a new appointment.
  */
-import { PrismaClient } from '@prisma/client';
+import 'dotenv/config';
+import { PrismaPg } from '@prisma/adapter-pg';
+import { PrismaClient } from '../src/generated/prisma/client';
 
-const prisma = new PrismaClient();
+const prisma = new PrismaClient({
+  adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }),
+});
 
 async function main(): Promise<void> {
   const phone = process.env.SEED_PATIENT_PHONE?.replace(/\D/g, '');

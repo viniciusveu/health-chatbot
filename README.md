@@ -1,6 +1,7 @@
 [![CI](https://github.com/viniciusveu/health-chatbot/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/viniciusveu/health-chatbot/actions/workflows/ci.yml)
 ![Node.js](https://img.shields.io/badge/Node.js-26-339933)
 ![NestJS](https://img.shields.io/badge/NestJS-12-E0234E)
+![Prisma](https://img.shields.io/badge/Prisma-7-2D3748)
 ![Python](https://img.shields.io/badge/Python-3.14-3776AB)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 

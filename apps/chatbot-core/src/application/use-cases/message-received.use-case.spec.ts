@@ -15,7 +15,7 @@ import { QueueClient } from '@app/queue';
 import { LogDto, type ReceivedMessageDto } from '@app/shared/dtos';
 import { ContextOptions, InternalContextOptions } from '@app/shared/enums';
 import { FeedbackType } from '@app/shared/enums/feedback-type.enum';
-import { Feedback } from '@prisma/client';
+import type { Feedback } from '@app/database';
 
 // Mock dependencies
 const mockAppointmentRepository = {

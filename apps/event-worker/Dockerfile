@@ -10,7 +10,7 @@ RUN npm ci
 
 COPY . .
 
-# The Prisma client is generated code: build it for this image (Alpine).
+# The Prisma client is generated code, not in git: generate it before the build.
 RUN npx prisma generate
 RUN npm run build
 
