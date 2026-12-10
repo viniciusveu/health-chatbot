@@ -1,6 +1,7 @@
 {
   "compilerOptions": {
     "module": "commonjs",
+    "moduleResolution": "bundler",
     "declaration": true,
     "removeComments": true,
     "emitDecoratorMetadata": true,
@@ -9,7 +10,15 @@
     "target": "ES2021",
     "sourceMap": true,
     "outDir": "./dist",
+    // Deprecated in TypeScript 6, but the Nest CLI webpack build resolves the
+    // @app/* paths through tsconfig-paths, which still needs it.
     "baseUrl": "./",
+    "ignoreDeprecations": "6.0",
+    "rootDir": "./",
+    "types": [
+      "node",
+      "jest"
+    ],
     "incremental": true,
     "skipLibCheck": true,
     "strictNullChecks": false,
@@ -20,41 +29,42 @@
     "esModuleInterop": true,
     "paths": {
       "@app/auth": [
-        "libs/auth/src"
+        "./libs/auth/src"
       ],
       "@app/auth/*": [
-        "libs/auth/src/*"
+        "./libs/auth/src/*"
       ],
       "@app/database": [
-        "libs/database/src"
+        "./libs/database/src"
       ],
       "@app/database/*": [
-        "libs/database/src/*"
+        "./libs/database/src/*"
       ],
       "@app/hubspot": [
-        "libs/hubspot/src"
+        "./libs/hubspot/src"
       ],
       "@app/hubspot/*": [
-        "libs/hubspot/src/*"
+        "./libs/hubspot/src/*"
       ],
       "@app/logging": [
-        "libs/logging/src"
+        "./libs/logging/src"
       ],
       "@app/logging/*": [
-        "libs/logging/src/*"
+        "./libs/logging/src/*"
       ],
       "@app/queue": [
-        "libs/queue/src"
+        "./libs/queue/src"
       ],
       "@app/queue/*": [
-        "libs/queue/src/*"
+        "./libs/queue/src/*"
       ],
       "@app/shared": [
-        "libs/shared/src"
+        "./libs/shared/src"
       ],
       "@app/shared/*": [
-        "libs/shared/src/*"
+        "./libs/shared/src/*"
       ]
-    }
+    },
+    "strict": false
   }
 }

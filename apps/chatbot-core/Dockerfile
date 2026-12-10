@@ -1,11 +1,12 @@
-FROM node:22-alpine
+FROM node:26-alpine
 
 WORKDIR /usr/src/app
 
 COPY package*.json ./
 
-RUN npm install
-RUN npm install @nestjs/cli --global 
+# The lockfile, as in CI. The project's own Nest CLI runs the app: a global
+# one would bring its own TypeScript and check the code with the wrong version.
+RUN npm ci
 
 COPY . .
 
@@ -13,4 +14,4 @@ COPY . .
 RUN npx prisma generate
 RUN npm run build
 
-CMD [ "nest", "start", "chatbot-core", "--watch" ]
+CMD ["npx", "nest", "start", "chatbot-core", "--watch"]
