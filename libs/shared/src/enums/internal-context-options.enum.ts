@@ -8,4 +8,9 @@ export enum InternalContextOptions {
    * @abstract A message was received from the Message API [message-worker -> chatbot]
    */
   MESSAGE_RECEIVED = 'message-received',
+
+  /**
+   * @abstract A free-text question for the AI assistant [chatbot -> assistant]
+   */
+  ASSISTANT_QUESTION = 'assistant-question',
 }

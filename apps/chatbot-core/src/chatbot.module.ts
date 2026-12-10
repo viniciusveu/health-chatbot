@@ -3,7 +3,7 @@ import { ChatbotController } from './interfaces/controllers/chatbot.controller';
 import { ConfigModule } from '@nestjs/config';
 import { GenAIApi } from './infrastructure/providers/genai-api.provider';
 import { DatabaseModule } from '@app/database';
-import { QueuesEnum } from '@app/shared/enums';
+import { QueueClientsEnum, QueuesEnum } from '@app/shared/enums';
 import { AppointmentRepository } from './infrastructure/repositories/appointment.repository';
 import { AppointmentCreatedUseCase } from './application/use-cases/appointment-created.use-case';
 import { ConfirmAppointmentUseCase } from './application/use-cases/confirm-appointment.use-case';
@@ -14,6 +14,9 @@ import { LoggingInterceptor } from '@app/logging/logging.interceptor';
 import { LoggingModule } from '@app/logging';
 import { GetAppointmentFeedbackUseCase } from './application/use-cases/get-appointment-feedback.use-case';
 import { FeedbackRepository } from './infrastructure/repositories/feedback.repository';
+import { ClientsModule, Transport } from '@nestjs/microservices';
+import { generateQueueOptions } from '@app/shared/helpers';
+import { AssistantGateway } from './infrastructure/providers/assistant.gateway';
 
 const USE_CASES = [
   AppointmentCreatedUseCase,
@@ -30,12 +33,20 @@ const USE_CASES = [
       envFilePath: ['.env', 'apps/chatbot-core/.env'],
     }),
     QueueModule.register(QueuesEnum.MESSAGE_WORKER),
+    ClientsModule.register([
+      {
+        name: QueueClientsEnum.ASSISTANT,
+        transport: Transport.RMQ,
+        options: generateQueueOptions(QueuesEnum.ASSISTANT),
+      },
+    ]),
     DatabaseModule,
     LoggingModule,
   ],
   controllers: [ChatbotController],
   providers: [
     GenAIApi,
+    AssistantGateway,
     AppointmentRepository,
     FeedbackRepository,
     {

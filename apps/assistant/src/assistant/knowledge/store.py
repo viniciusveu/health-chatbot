@@ -9,10 +9,10 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 import numpy as np
-import psycopg
-from pgvector.psycopg import register_vector
 from psycopg import sql
+from psycopg_pool import ConnectionPool
 
+from assistant.db import open_pool
 from assistant.knowledge.chunking import Chunk
 
 TABLE = "knowledge_chunks"
@@ -30,30 +30,24 @@ class SearchResult:
 
 
 class KnowledgeStore:
-    def __init__(self, connection: psycopg.Connection, dimensions: int):
-        self._conn = connection
+    def __init__(self, pool: ConnectionPool, dimensions: int):
+        self._pool = pool
         self._dimensions = dimensions
 
     @classmethod
     def connect(cls, database_url: str, dimensions: int) -> "KnowledgeStore":
-        # Autocommit, so reads do not leave a transaction open and every
-        # `transaction()` block below is a real transaction (not a savepoint
-        # of an implicit one that would be rolled back on close).
-        connection = psycopg.connect(database_url, autocommit=True)
-        connection.execute("CREATE EXTENSION IF NOT EXISTS vector")
-        register_vector(connection)
-        return cls(connection, dimensions)
+        return cls(open_pool(database_url), dimensions)
 
     def close(self) -> None:
-        self._conn.close()
+        self._pool.close()
 
     def ensure_schema(self, rebuild: bool = False) -> None:
         """Creates the table and index. `rebuild` drops it first, which is
         required after changing the embedding size."""
-        with self._conn.transaction():
+        with self._pool.connection() as conn, conn.transaction():
             if rebuild:
-                self._conn.execute(sql.SQL("DROP TABLE IF EXISTS {}").format(sql.Identifier(TABLE)))
-            self._conn.execute(
+                conn.execute(sql.SQL("DROP TABLE IF EXISTS {}").format(sql.Identifier(TABLE)))
+            conn.execute(
                 sql.SQL(
                     """
                     CREATE TABLE IF NOT EXISTS {table} (
@@ -69,7 +63,7 @@ class KnowledgeStore:
                     """
                 ).format(table=sql.Identifier(TABLE), dims=sql.Literal(self._dimensions))
             )
-            self._conn.execute(
+            conn.execute(
                 sql.SQL(
                     "CREATE INDEX IF NOT EXISTS {index} ON {table} "
                     "USING hnsw (embedding vector_cosine_ops)"
@@ -79,9 +73,10 @@ class KnowledgeStore:
             )
 
     def fingerprints(self) -> dict[str, str]:
-        rows = self._conn.execute(
-            sql.SQL("SELECT id, fingerprint FROM {}").format(sql.Identifier(TABLE))
-        ).fetchall()
+        with self._pool.connection() as conn:
+            rows = conn.execute(
+                sql.SQL("SELECT id, fingerprint FROM {}").format(sql.Identifier(TABLE))
+            ).fetchall()
         return dict(rows)
 
     def sync(
@@ -106,7 +101,7 @@ class KnowledgeStore:
             """
         ).format(table=sql.Identifier(TABLE))
 
-        with self._conn.transaction(), self._conn.cursor() as cursor:
+        with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cursor:
             cursor.executemany(
                 upsert_query,
                 [
@@ -132,16 +127,17 @@ class KnowledgeStore:
     def search(self, query_vector: list[float], limit: int = 4) -> list[SearchResult]:
         """Returns the chunks closest to the question, best first."""
         vector = np.asarray(query_vector, dtype=np.float32)
-        rows = self._conn.execute(
-            sql.SQL(
-                """
-                SELECT id, source, document, section, content,
-                       1 - (embedding <=> %s) AS score
-                FROM {table}
-                ORDER BY embedding <=> %s
-                LIMIT %s
-                """
-            ).format(table=sql.Identifier(TABLE)),
-            (vector, vector, limit),
-        ).fetchall()
+        with self._pool.connection() as conn:
+            rows = conn.execute(
+                sql.SQL(
+                    """
+                    SELECT id, source, document, section, content,
+                           1 - (embedding <=> %s) AS score
+                    FROM {table}
+                    ORDER BY embedding <=> %s
+                    LIMIT %s
+                    """
+                ).format(table=sql.Identifier(TABLE)),
+                (vector, vector, limit),
+            ).fetchall()
         return [SearchResult(*row[:5], score=float(row[5])) for row in rows]

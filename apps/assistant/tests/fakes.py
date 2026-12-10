@@ -44,3 +44,33 @@ class InMemoryStore:
             self.rows[chunk.id] = (fingerprint, vector)
         for chunk_id in deletions:
             self.rows.pop(chunk_id, None)
+
+
+class InMemoryInteractions:
+    """Implements InteractionRepository, with switches to simulate a database outage."""
+
+    def __init__(self):
+        self.rows: dict[int, object] = {}
+        self.fail_exists = False
+        self.fail_record = False
+
+    def exists(self, event_id: int) -> bool:
+        if self.fail_exists:
+            raise RuntimeError("database unavailable")
+        return event_id in self.rows
+
+    def record(self, interaction) -> None:
+        if self.fail_record:
+            raise RuntimeError("database unavailable")
+        self.rows.setdefault(interaction.event_id, interaction)
+
+
+class RecordingPublisher:
+    def __init__(self, error: Exception | None = None):
+        self.packets: list[bytes] = []
+        self.error = error
+
+    async def __call__(self, body: bytes) -> None:
+        if self.error:
+            raise self.error
+        self.packets.append(body)
