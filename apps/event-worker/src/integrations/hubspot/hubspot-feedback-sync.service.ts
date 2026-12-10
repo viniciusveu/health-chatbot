@@ -10,7 +10,8 @@ export type FeedbackSyncResult =
   | 'updated'
   | 'no_deal'
   | 'ambiguous'
-  | 'invalid';
+  | 'invalid'
+  | 'disabled';
 
 /**
  * Writes the patient's rating back to the HubSpot deal of the appointment,
@@ -25,6 +26,7 @@ export type FeedbackSyncResult =
 @Injectable()
 export class HubSpotFeedbackSyncService {
   private readonly logger = new Logger(HubSpotFeedbackSyncService.name);
+  private readonly enabled: boolean;
   private readonly appointmentIdProperty: string;
   private readonly ratingProperty: string;
 
@@ -32,15 +34,25 @@ export class HubSpotFeedbackSyncService {
     private readonly hubSpotClient: HubSpotClient,
     configService: ConfigService,
   ) {
+    // HubSpot is optional: without a token, ratings stay in the database only.
+    this.enabled = Boolean(
+      configService.get<string>('HUBSPOT_ACCESS_TOKEN')?.trim(),
+    );
+    // `||`, not `??`: an empty KEY= in .env also means "use the default".
     this.appointmentIdProperty =
-      configService.get<string>('HUBSPOT_APPOINTMENT_ID_PROPERTY') ??
+      configService.get<string>('HUBSPOT_APPOINTMENT_ID_PROPERTY') ||
       DEFAULT_APPOINTMENT_ID_PROPERTY;
     this.ratingProperty =
-      configService.get<string>('HUBSPOT_RATING_PROPERTY') ??
+      configService.get<string>('HUBSPOT_RATING_PROPERTY') ||
       DEFAULT_RATING_PROPERTY;
   }
 
   async sync(feedback: FeedbackReceivedDto): Promise<FeedbackSyncResult> {
+    if (!this.enabled) {
+      this.logger.debug('HubSpot is not configured; rating not synced');
+      return 'disabled';
+    }
+
     const { appointmentId, rating } = feedback ?? {};
     if (
       !Number.isInteger(appointmentId) ||

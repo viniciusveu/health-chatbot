@@ -11,8 +11,9 @@ describe('HubSpotFeedbackSyncService', () => {
   let client: { searchDealIds: jest.Mock; updateDeal: jest.Mock };
 
   function buildService(env: Record<string, string> = {}) {
+    const values = { HUBSPOT_ACCESS_TOKEN: 'pat-test', ...env };
     const configService = {
-      get: (key: string) => env[key],
+      get: (key: string) => values[key],
     } as unknown as ConfigService;
     return new HubSpotFeedbackSyncService(
       client as unknown as HubSpotClient,
@@ -95,5 +96,31 @@ describe('HubSpotFeedbackSyncService', () => {
     await expect(
       buildService().sync({ appointmentId: 42, rating: 4 }),
     ).rejects.toThrow('401');
+  });
+
+  it('does nothing when HubSpot is not configured', async () => {
+    const result = await buildService({ HUBSPOT_ACCESS_TOKEN: '' }).sync({
+      appointmentId: 42,
+      rating: 4,
+    });
+
+    expect(result).toBe('disabled');
+    expect(client.searchDealIds).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the default properties when they are left empty', async () => {
+    await buildService({
+      HUBSPOT_APPOINTMENT_ID_PROPERTY: '',
+      HUBSPOT_RATING_PROPERTY: '',
+    }).sync({ appointmentId: 42, rating: 4 });
+
+    expect(client.searchDealIds).toHaveBeenCalledWith(
+      'appointment_id',
+      '42',
+      2,
+    );
+    expect(client.updateDeal).toHaveBeenCalledWith('10', {
+      patient_rating: '4',
+    });
   });
 });

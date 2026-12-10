@@ -197,6 +197,7 @@ describe('MessageReceivedUseCase', () => {
           expect.objectContaining({ message: 'Obrigado pela avaliação.' }),
         );
         expect(loggingService.eventProcessed).not.toHaveBeenCalled();
+        errorLog.mockRestore();
       });
 
       it('should handle an out-of-range rating ("7"), log, and emit validation error message', async () => {

@@ -1,3 +1,11 @@
+/**
+ * TTL of integrations_queue. A rating for the CRM is still worth delivering
+ * days later, so it outlives a long event-worker outage instead of the 2
+ * minutes that suit a patient waiting for a reply. chatbot-core and
+ * event-worker must declare the queue with the same value.
+ */
+export const INTEGRATIONS_QUEUE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
 export function generateQueueOptions(
   queueName: string,
   ttl: number = 120_000,

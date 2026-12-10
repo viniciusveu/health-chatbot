@@ -27,6 +27,8 @@ flowchart LR
   in one batch call and ignores stale events.
 - `HUBSPOT_DEAL_STAGE_EVENTS` maps stage ids to chatbot events. Each HubSpot event id is an
   idempotency key, so HubSpot's retries never send a message twice.
+- `appointment_id` must be a plain number ("42", not " 42" or "042"). Other values are
+  skipped with a warning, because the rating sync finds the deal by that exact text.
 
 ## Outbound: the patient's rating goes back to the deal
 
@@ -37,8 +39,16 @@ flowchart LR
   `dealstage` webhook, so there is no loop.
 - No deal (the appointment did not come from HubSpot) or more than one deal: nothing is
   written, and the second case is logged as a data quality problem.
+- event-worker takes one event at a time (`prefetch 1`, acknowledged when done). A backlog
+  after an outage reaches HubSpot at a pace its rate limits accept, and two ratings for the
+  same appointment ("3", then "5" to correct it) are written in order. This holds with one
+  event-worker replica; more replicas would need a timestamp check on the deal.
+- `integrations_queue` keeps events for 7 days (`INTEGRATIONS_QUEUE_TTL_MS`), so ratings
+  survive a long event-worker outage. Messages are persistent and survive a broker restart.
 - Our database stays the source of truth: if HubSpot is down after the client's retries,
-  the failure is logged and the patient still gets the thank-you message.
+  the failure is logged and the patient still gets the thank-you message. The publish to
+  RabbitMQ gives up after 5 seconds for the same reason.
+- Without `HUBSPOT_ACCESS_TOKEN`, the sync is off: ratings stay in the database only.
 
 ## Setup in HubSpot
 
