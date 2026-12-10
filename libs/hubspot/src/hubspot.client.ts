@@ -1,6 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { parseNonNegativeNumber, retryWithBackoff } from '@app/shared/helpers';
+import {
+  describeError,
+  parseNonNegativeNumber,
+  retryWithBackoff,
+} from '@app/shared/helpers';
 
 const DEFAULT_BASE_URL = 'https://api.hubapi.com';
 const DEFAULT_API_VERSION = '2026-09';
@@ -15,11 +19,28 @@ export interface HubSpotRecord {
 }
 
 export class HubSpotApiError extends Error {
+  /**
+   * HubSpot's error category, such as VALIDATION_ERROR or OBJECT_NOT_FOUND:
+   * enough to tell failures apart in a log line, which cannot hold the body
+   * because the body can echo a record's values.
+   */
+  readonly code?: string;
+
   constructor(
     readonly status: number,
     readonly body: string,
   ) {
     super(`HubSpot API responded ${status}: ${body}`);
+    this.code = categoryOf(body);
+  }
+}
+
+function categoryOf(body: string): string | undefined {
+  try {
+    const category = (JSON.parse(body) as { category?: unknown })?.category;
+    return typeof category === 'string' ? category : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -148,7 +169,7 @@ export class HubSpotClient {
         shouldRetry: isRetryableHubSpotError,
         onRetry: (error, attempt, delayMs) =>
           this.logger.warn(
-            `HubSpot ${method} ${path} failed (attempt ${attempt}): ${error}. Retrying in ${delayMs}ms`,
+            `HubSpot ${method} ${path} failed (attempt ${attempt}): ${describeError(error)}. Retrying in ${delayMs}ms`,
           ),
       },
     );

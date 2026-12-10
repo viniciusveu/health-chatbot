@@ -6,29 +6,50 @@ import {
   Logger,
 } from '@nestjs/common';
 import { Observable, tap } from 'rxjs';
+import { describeError } from '@app/shared/helpers';
 
+/**
+ * Logs what reached the service and how long it took, never the content.
+ * Bodies and payloads carry credentials (POST /auth/login), issued tokens,
+ * and patients' phone numbers and messages, which can include health data.
+ * To trace one message, use its event id; MessageLog has the details.
+ */
 @Injectable()
 export class LoggingInterceptor implements NestInterceptor {
+  private readonly logger = new Logger('Traffic');
+
   intercept(context: ExecutionContext, next: CallHandler): Observable<any> {
-    const type = context.getType();
+    const label = describe(context);
+    const startedAt = Date.now();
+    const elapsed = () => `${Date.now() - startedAt} ms`;
 
-    Logger.log('==========================\n');
-
-    if (type === 'http') {
-      const req = context.switchToHttp().getRequest();
-      Logger.log(`🌐 HTTP Request: ${req.method} ${req.url}`);
-      Logger.log('📦 Body:', req.body);
-    }
-
-    if (type === 'rpc') {
-      const rpcContext = context.switchToRpc();
-      const data = rpcContext.getData();
-      const pattern = rpcContext.getContext().getPattern();
-
-      Logger.log(`📥 RabbitMQ Message on pattern: ${pattern}`);
-      Logger.log('📦 Payload:', data);
-    }
-
-    return next.handle().pipe(tap((res) => Logger.log('✅ Response:', res)));
+    return next.handle().pipe(
+      tap({
+        next: () => this.logger.log(`${label} handled in ${elapsed()}`),
+        error: (error: unknown) =>
+          this.logger.warn(
+            `${label} failed in ${elapsed()}: ${describeError(error)}`,
+          ),
+      }),
+    );
   }
+}
+
+function describe(context: ExecutionContext): string {
+  if (context.getType() === 'http') {
+    const request = context.switchToHttp().getRequest();
+    // The path only: a query string can carry tokens.
+    return `HTTP ${request.method} ${request.path ?? request.url?.split('?')[0]}`;
+  }
+
+  if (context.getType() === 'rpc') {
+    const rpc = context.switchToRpc();
+    const eventId = rpc.getData()?.eventId;
+    const pattern = rpc.getContext().getPattern();
+    return eventId === undefined
+      ? `RMQ ${pattern}`
+      : `RMQ ${pattern} (event ${eventId})`;
+  }
+
+  return context.getType();
 }

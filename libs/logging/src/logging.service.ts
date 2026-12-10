@@ -13,7 +13,7 @@ export class LoggingService {
         await this.loggingRepository.findByContactInfo(contactNumber);
       return logs[logs.length - 1];
     } catch (error) {
-      throw new Error(error);
+      throw new Error(error, { cause: error });
     }
   }
 
@@ -48,7 +48,7 @@ export class LoggingService {
       const logCreatedId = await this.loggingRepository.create(logToCreate);
       return logCreatedId;
     } catch (error) {
-      throw new Error(error);
+      throw new Error(error, { cause: error });
     }
   }
 
@@ -72,7 +72,7 @@ export class LoggingService {
 
       await this.loggingRepository.update(id, logToUpdate);
     } catch (error) {
-      throw new Error(error);
+      throw new Error(error, { cause: error });
     }
   }
 
@@ -91,7 +91,7 @@ export class LoggingService {
 
       await this.loggingRepository.update(id, logToUpdate);
     } catch (error) {
-      throw new Error(error);
+      throw new Error(error, { cause: error });
     }
   }
 
@@ -122,7 +122,7 @@ export class LoggingService {
       const logCreatedId = await this.loggingRepository.create(logToCreate);
       return logCreatedId;
     } catch (error) {
-      throw new Error(error);
+      throw new Error(error, { cause: error });
     }
   }
 
@@ -146,7 +146,7 @@ export class LoggingService {
 
       await this.loggingRepository.update(id, logToUpdate);
     } catch (error) {
-      throw new Error(error);
+      throw new Error(error, { cause: error });
     }
   }
 

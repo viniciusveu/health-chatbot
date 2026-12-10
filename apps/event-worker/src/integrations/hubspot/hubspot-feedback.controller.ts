@@ -2,6 +2,7 @@ import { Controller, Logger } from '@nestjs/common';
 import { Ctx, EventPattern, Payload, RmqContext } from '@nestjs/microservices';
 import type { FeedbackReceivedDto } from '@app/shared/dtos';
 import { InternalContextOptions } from '@app/shared/enums';
+import { describeError } from '@app/shared/helpers';
 import { HubSpotFeedbackSyncService } from './hubspot-feedback-sync.service';
 
 @Controller()
@@ -21,7 +22,7 @@ export class HubSpotFeedbackController {
       // The rating is already saved in our database, which stays the source
       // of truth; the HubSpot client has retried transient failures.
       this.logger.error(
-        `Could not sync the rating of appointment ${feedback?.appointmentId} to HubSpot: ${error}`,
+        `Could not sync the rating of appointment ${feedback?.appointmentId} to HubSpot (${describeError(error)})`,
       );
     } finally {
       // The queue is consumed with manual acks (see main.ts). Acknowledging

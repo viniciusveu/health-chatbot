@@ -1,7 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Twilio } from 'twilio';
-import { parseNonNegativeNumber, retryWithBackoff } from '@app/shared/helpers';
+import {
+  describeError,
+  parseNonNegativeNumber,
+  retryWithBackoff,
+} from '@app/shared/helpers';
 
 /**
  * Twilio has no idempotency key for creating messages, so a retry is only
@@ -66,7 +70,7 @@ export class TwilioService {
         shouldRetry: isRetryableTwilioError,
         onRetry: (error, attempt, delayMs) =>
           this.logger.warn(
-            `Twilio send failed (attempt ${attempt}): ${error}. Retrying in ${delayMs}ms`,
+            `Twilio send failed (attempt ${attempt}): ${describeError(error)}. Retrying in ${delayMs}ms`,
           ),
       },
     );

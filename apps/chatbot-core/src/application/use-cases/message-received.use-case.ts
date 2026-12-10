@@ -6,6 +6,7 @@ import {
   ContextOptions,
   InternalContextOptions,
 } from '@app/shared/enums';
+import { describeError, stackFrames } from '@app/shared/helpers';
 import {
   LogDto,
   MessageDataDto,
@@ -116,8 +117,6 @@ export class MessageReceivedUseCase {
 
   async execute(data: ReceivedMessageDto): Promise<void> {
     try {
-      console.log('Message received', data);
-
       const contactNumber = data.From.slice(12);
       const lastAction =
         await this.loggingService.getLastLogByContactInfo(contactNumber);
@@ -151,7 +150,11 @@ export class MessageReceivedUseCase {
         new MessageDataDto(decision.message, contactNumber, data.eventId),
       );
     } catch (error) {
-      console.log(error);
+      // The full error goes to MessageLog: it can quote the patient's message.
+      this.logger.error(
+        `Event ${data.eventId} failed (${describeError(error)})`,
+        stackFrames(error),
+      );
       await this.loggingService.eventProcessed({
         id: data.eventId,
         msgError: `${error}`,
@@ -209,7 +212,9 @@ export class MessageReceivedUseCase {
       return appointment?.status === AppointmentStatus.PENDING;
     } catch (error) {
       // The reminder is a nicety: never fail the answer because of it.
-      console.log(error);
+      this.logger.warn(
+        `Could not check appointment ${lastAction.appointmentId} (${describeError(error)})`,
+      );
       return false;
     }
   }
@@ -252,7 +257,7 @@ export class MessageReceivedUseCase {
       });
     } catch (error) {
       this.logger.error(
-        `Could not publish the rating of appointment ${appointmentId}: ${error}`,
+        `Could not publish the rating of appointment ${appointmentId} (${describeError(error)})`,
       );
     }
   }

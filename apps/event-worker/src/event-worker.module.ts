@@ -4,8 +4,9 @@ import { EventWorkerService } from './event-worker.service';
 import { ConfigModule } from '@nestjs/config';
 import { QueuesEnum } from '@app/shared/enums';
 import { QueueModule } from '@app/queue';
-import { APP_INTERCEPTOR } from '@nestjs/core';
+import { APP_FILTER, APP_INTERCEPTOR } from '@nestjs/core';
 import { LoggingInterceptor } from '@app/logging/logging.interceptor';
+import { RedactedExceptionFilter } from '@app/logging/redacted-exception.filter';
 import { AuthModule } from '@app/auth';
 import { LoggingModule } from '@app/logging';
 import { HubSpotModule } from '@app/hubspot';
@@ -37,6 +38,10 @@ import { HubSpotFeedbackSyncService } from './integrations/hubspot/hubspot-feedb
     {
       provide: APP_INTERCEPTOR,
       useClass: LoggingInterceptor,
+    },
+    {
+      provide: APP_FILTER,
+      useClass: RedactedExceptionFilter,
     },
   ],
 })
