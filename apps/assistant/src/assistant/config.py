@@ -90,7 +90,7 @@ class Settings(BaseSettings):
         return value
 
     @model_validator(mode="after")
-    def _models_match_providers(self) -> "Settings":
+    def _models_match_providers(self) -> Settings:
         _check_model("CHAT_MODEL", self.chat_model, "CHAT_PROVIDER", self.chat_provider)
         _check_model(
             "EMBEDDING_MODEL", self.embedding_model, "EMBEDDING_PROVIDER", self.embedding_provider

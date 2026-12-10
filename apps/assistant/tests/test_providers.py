@@ -101,7 +101,7 @@ def test_anthropic_has_no_embeddings():
 
 
 class RecordingChatModel:
-    instances: ClassVar[list["RecordingChatModel"]] = []
+    instances: ClassVar[list[RecordingChatModel]] = []
 
     def __init__(self, **kwargs):
         self.kwargs = kwargs
