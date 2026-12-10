@@ -38,7 +38,7 @@ export class MessageWorkerController {
       this.logger.warn(
         'Message to send without a valid eventId, dead-lettered',
       );
-      deadLetter(context);
+      await deadLetter(context, QueuesEnum.MESSAGE_WORKER);
       return;
     }
 
@@ -63,7 +63,7 @@ export class MessageWorkerController {
         return;
       case 'missing':
         this.logger.warn(`Event ${eventId} has no log row, dead-lettered`);
-        deadLetter(context);
+        await deadLetter(context, QueuesEnum.MESSAGE_WORKER);
         return;
     }
   }

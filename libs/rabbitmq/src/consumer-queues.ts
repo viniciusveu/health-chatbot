@@ -14,7 +14,11 @@ import {
   describeError,
   rabbitMqUrl,
 } from '@app/shared/helpers';
-import { retryQueueOf } from './consumer';
+import {
+  deadLetterQueueOptions,
+  retryQueueOf,
+  retryQueueOptions,
+} from './consumer';
 
 /** Opens a RabbitMQ connection that reconnects by itself (injectable for tests) */
 export type AmqpConnect = (urls: string[]) => AmqpConnectionManager;
@@ -53,14 +57,8 @@ export class ConsumerQueues implements OnApplicationBootstrap, OnModuleDestroy {
         name: `${this.queue} topology`,
         confirm: false,
         setup: async (channel: Channel) => {
-          await channel.assertQueue(deadLetters, { durable: true });
-          await channel.assertQueue(retries, {
-            durable: true,
-            arguments: {
-              'x-dead-letter-exchange': '',
-              'x-dead-letter-routing-key': this.queue,
-            },
-          });
+          await channel.assertQueue(deadLetters, deadLetterQueueOptions());
+          await channel.assertQueue(retries, retryQueueOptions(this.queue));
           this.logger.log(
             `${this.queue}: dead letters go to ${deadLetters}, retries wait in ${retries}`,
           );

@@ -129,6 +129,26 @@ describe('LoggingRepository', () => {
 
       expect(mockLoggingRepository.update).toHaveBeenCalledWith(id, data);
     });
+
+    it('passes on the claim token that fences the update', async () => {
+      const outbox = jest.fn();
+
+      await repository.update(1, {}, outbox, 'tk');
+      await repository.update(2, {}, undefined, 'tk');
+
+      expect(mockLoggingRepository.update).toHaveBeenCalledWith(
+        1,
+        {},
+        outbox,
+        'tk',
+      );
+      expect(mockLoggingRepository.update).toHaveBeenCalledWith(
+        2,
+        {},
+        undefined,
+        'tk',
+      );
+    });
   });
 
   describe('findByContactInfo', () => {

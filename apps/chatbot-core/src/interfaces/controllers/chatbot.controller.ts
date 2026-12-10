@@ -92,7 +92,7 @@ export class ChatbotController {
     const what = kind === 'message' ? 'Message' : 'Event';
     if (!Number.isInteger(eventId)) {
       this.logger.warn(`A ${kind} without a valid eventId, dead-lettered`);
-      deadLetter(context);
+      await deadLetter(context, QueuesEnum.CHATBOT);
       return;
     }
 
@@ -121,7 +121,7 @@ export class ChatbotController {
         return;
       case 'missing':
         this.logger.warn(`${what} ${eventId} has no log row, dead-lettered`);
-        deadLetter(context);
+        await deadLetter(context, QueuesEnum.CHATBOT);
         return;
     }
   }

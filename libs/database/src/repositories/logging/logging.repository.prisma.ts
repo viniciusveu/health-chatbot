@@ -27,16 +27,33 @@ export class LoggingRepositoryPrisma implements LoggingRepositoryInterface {
     });
   }
 
-  async update(id: number, data: any, outbox?: OutboxFor): Promise<void> {
-    if (!outbox) {
-      await this.prisma.messageLog.update({ data, where: { id } });
-      return;
-    }
+  async update(
+    id: number,
+    data: any,
+    outbox?: OutboxFor,
+    claimToken?: string,
+  ): Promise<void> {
+    const where = claimToken ? { id, claimToken } : { id };
+    try {
+      if (!outbox) {
+        await this.prisma.messageLog.update({ data, where });
+        return;
+      }
 
-    await this.prisma.$transaction(async (tx) => {
-      await tx.messageLog.update({ data, where: { id } });
-      await saveOutbox(tx, outbox(id));
-    });
+      await this.prisma.$transaction(async (tx) => {
+        await tx.messageLog.update({ data, where });
+        await saveOutbox(tx, outbox(id));
+      });
+    } catch (error) {
+      // P2025: no row matched, here because the claim is no longer ours.
+      if (claimToken && (error as { code?: string })?.code === 'P2025') {
+        throw new Error(
+          `Row ${id}: the claim was taken over, the outcome was not saved`,
+          { cause: error },
+        );
+      }
+      throw error;
+    }
   }
 
   async claim(

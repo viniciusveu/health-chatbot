@@ -19,7 +19,17 @@ export type Claim =
 
 export interface LoggingRepositoryInterface {
   create(data: Partial<LogDto>, outbox?: OutboxFor): Promise<number>;
-  update(id: number, data: Partial<LogDto>, outbox?: OutboxFor): Promise<void>;
+  /**
+   * With `claimToken`, updates the row only while that claim still holds
+   * it (fencing), and throws otherwise: a consumer whose claim was taken
+   * over cannot overwrite the outcome of the one that took it.
+   */
+  update(
+    id: number,
+    data: Partial<LogDto>,
+    outbox?: OutboxFor,
+    claimToken?: string,
+  ): Promise<void>;
   /**
    * Moves the row to status `to` for `leaseMs`, in a single statement, while
    * its status meets `from`. It also takes over a row already in `to` whose

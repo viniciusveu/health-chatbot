@@ -22,6 +22,7 @@ function delivery() {
   const channel = {
     ack: jest.fn(),
     nack: jest.fn(),
+    assertQueue: jest.fn().mockResolvedValue({}),
     sendToQueue: jest.fn((_q, _c, _o, confirmed) => confirmed(null)),
   };
   const context = {

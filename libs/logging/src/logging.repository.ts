@@ -16,9 +16,14 @@ export class LoggingRepository implements LoggingRepositoryInterface {
     id: number,
     data: Partial<LogDto>,
     outbox?: OutboxFor,
+    claimToken?: string,
   ): Promise<void> {
     const repo = this.repositoryFactory.getLoggingRepository();
-    await (outbox ? repo.update(id, data, outbox) : repo.update(id, data));
+    if (claimToken) {
+      await repo.update(id, data, outbox, claimToken);
+    } else {
+      await (outbox ? repo.update(id, data, outbox) : repo.update(id, data));
+    }
   }
 
   create(data: Partial<LogDto>, outbox?: OutboxFor): Promise<number> {

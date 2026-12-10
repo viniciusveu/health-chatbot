@@ -79,6 +79,36 @@ describe('LoggingRepositoryPrisma', () => {
   });
 
   describe('update', () => {
+    it('with a claim token, updates the row only while that claim holds it', async () => {
+      const { tx, repository } = buildPrisma();
+      const outbox = () => [
+        { queue: 'message_worker_queue', pattern: 'send-message', payload: {} },
+      ];
+
+      await repository.update(7, { status: 'event_processed' }, outbox, 'tk');
+
+      expect(tx.messageLog.update).toHaveBeenCalledWith({
+        data: { status: 'event_processed' },
+        where: { id: 7, claimToken: 'tk' },
+      });
+    });
+
+    it('says so, and saves no outbox message, when the claim was taken over', async () => {
+      const { tx, repository } = buildPrisma();
+      tx.messageLog.update.mockRejectedValueOnce(
+        Object.assign(new Error('No record was found for an update.'), {
+          code: 'P2025',
+        }),
+      );
+
+      await expect(
+        repository.update(7, { status: 'event_processed' }, () => [], 'tk'),
+      ).rejects.toThrow(
+        'Row 7: the claim was taken over, the outcome was not saved',
+      );
+      expect(tx.outboxMessage.createMany).not.toHaveBeenCalled();
+    });
+
     it('updates without a transaction when there is nothing to publish', async () => {
       const { prisma, repository } = buildPrisma();
 

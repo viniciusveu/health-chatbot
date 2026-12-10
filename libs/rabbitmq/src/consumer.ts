@@ -1,5 +1,5 @@
 import type { RmqContext } from '@nestjs/microservices';
-import { queueOptionsFor } from '@app/shared/helpers';
+import { deadLetterQueueOf, queueOptionsFor } from '@app/shared/helpers';
 
 /**
  * How long a copy whose claim another consumer holds waits before it comes
@@ -21,10 +21,18 @@ interface Delivery {
   properties: { headers?: Record<string, any> } & Record<string, any>;
 }
 
+/**
+ * Counts the rounds a copy made through the retry queue. A header of our
+ * own: RabbitMQ 4 no longer updates an x-death header that a client
+ * republished.
+ */
+export const CLAIM_RETRIES_HEADER = 'claim-retries';
+
 /** The part of amqplib's ConfirmChannel that settles and republishes */
 interface DeliveryChannel {
   ack(message: unknown): void;
   nack(message: unknown, allUpTo?: boolean, requeue?: boolean): void;
+  assertQueue(queue: string, options: Record<string, any>): Promise<unknown>;
   sendToQueue(
     queue: string,
     content: Buffer,
@@ -62,12 +70,25 @@ export function ack(context: RmqContext): void {
 }
 
 /**
- * Moves the message to the queue's dead-letter queue (`<queue>.dlq`), where
- * it waits to be looked at and replayed. It is not requeued: a message that
- * cannot be handled now would come straight back.
+ * Moves the message to `<queue>.dlq`, where it waits to be looked at and
+ * replayed. It is not requeued: a message that cannot be handled now would
+ * come straight back.
+ *
+ * The queue is declared first. ConsumerQueues declares it too, but only
+ * once the app has started, and RabbitMQ drops a dead letter that has no
+ * queue to go to.
  */
-export function deadLetter(context: RmqContext): void {
-  channelOf(context).nack(context.getMessage(), false, false);
+export async function deadLetter(
+  context: RmqContext,
+  queue: string,
+): Promise<void> {
+  const channel = channelOf(context);
+  await channel.assertQueue(deadLetterQueueOf(queue), deadLetterQueueOptions());
+  channel.nack(context.getMessage(), false, false);
+}
+
+export function deadLetterQueueOptions(): Record<string, any> {
+  return { durable: true };
 }
 
 /** Where a message waits before it goes back to `queue` (see retryLater) */
@@ -75,12 +96,23 @@ export function retryQueueOf(queue: string): string {
   return `${queue}.retry`;
 }
 
+/** Its expired messages go back to `queue`, through the default exchange. */
+export function retryQueueOptions(queue: string): Record<string, any> {
+  return {
+    durable: true,
+    arguments: {
+      'x-dead-letter-exchange': '',
+      'x-dead-letter-routing-key': queue,
+    },
+  };
+}
+
 /**
  * Hands the message back to `queue` after CLAIM_RETRY_DELAY_MS: publishes it
  * to `<queue>.retry`, whose expired messages the broker dead-letters into
  * `queue`, then acks this delivery once the broker confirmed the publish.
- * After CLAIM_RETRY_MAX rounds it dead-letters the message instead. Says
- * whether the message will come back.
+ * After CLAIM_RETRY_MAX rounds (CLAIM_RETRIES_HEADER) it dead-letters the
+ * message instead. Says whether the message will come back.
  *
  * Requeueing would not do: RabbitMQ delivers a requeued message again at
  * once, long before the lease runs out.
@@ -90,12 +122,17 @@ export async function retryLater(
   queue: string,
 ): Promise<boolean> {
   const message = context.getMessage() as Delivery;
-  if (retriesOf(message, queue) >= CLAIM_RETRY_MAX) {
-    deadLetter(context);
+  const headers = message.properties.headers ?? {};
+  const retries = Number(headers[CLAIM_RETRIES_HEADER] ?? 0);
+  if (retries >= CLAIM_RETRY_MAX) {
+    await deadLetter(context, queue);
     return false;
   }
 
   const channel = channelOf(context);
+  // A publish to a queue that does not exist is confirmed all the same, and
+  // the message dropped: declared first, as in deadLetter.
+  await channel.assertQueue(retryQueueOf(queue), retryQueueOptions(queue));
   // Nest consumes on a confirm channel (amqp-connection-manager's default),
   // so the callback runs once the broker has the copy. If it refuses it,
   // this throws and Nest dead-letters the delivery: nothing is lost.
@@ -105,6 +142,7 @@ export async function retryLater(
       message.content,
       {
         ...message.properties,
+        headers: { ...headers, [CLAIM_RETRIES_HEADER]: retries + 1 },
         // Per message, not on the queue: the delay can change without
         // recreating the queue. The broker drops it when it dead-letters
         // the message back.
@@ -116,18 +154,6 @@ export async function retryLater(
   );
   channel.ack(message);
   return true;
-}
-
-/** Rounds through `<queue>.retry` so far, as the broker counts them (x-death) */
-function retriesOf(message: Delivery, queue: string): number {
-  const deaths: { queue?: string; reason?: string; count?: number }[] =
-    message.properties.headers?.['x-death'] ?? [];
-  return deaths
-    .filter(
-      (death) =>
-        death.queue === retryQueueOf(queue) && death.reason === 'expired',
-    )
-    .reduce((rounds, death) => rounds + Number(death.count ?? 0), 0);
 }
 
 function channelOf(context: RmqContext): DeliveryChannel {

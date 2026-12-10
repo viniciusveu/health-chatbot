@@ -255,6 +255,44 @@ describe('LoggingService', () => {
       expect(mockLoggingRepository.renewClaim).toHaveBeenCalledTimes(3);
     });
 
+    it('fences the outcome saved on the claimed row with the claim token', async () => {
+      const outbox = jest.fn();
+
+      await service.holdClaim(7, 'token-a', async () => {
+        await service.eventProcessed({ id: 7 }, outbox);
+        await service.messageSent({ id: 7, sid: 'SM1' });
+        // Another row, say one the handler creates, is not fenced.
+        await service.messageProcessed({ id: 8 });
+      });
+
+      expect(mockLoggingRepository.update).toHaveBeenCalledWith(
+        7,
+        expect.objectContaining({ status: LogStatus.EVENT_PROCESSED }),
+        outbox,
+        'token-a',
+      );
+      expect(mockLoggingRepository.update).toHaveBeenCalledWith(
+        7,
+        expect.objectContaining({ status: LogStatus.MESSAGE_SENT }),
+        undefined,
+        'token-a',
+      );
+      expect(mockLoggingRepository.update).toHaveBeenLastCalledWith(
+        8,
+        expect.objectContaining({ status: LogStatus.MESSAGE_PROCESSED }),
+      );
+    });
+
+    it('does not fence an update made outside holdClaim', async () => {
+      await service.holdClaim(7, 'token-a', async () => undefined);
+      await service.eventProcessed({ id: 7 });
+
+      expect(mockLoggingRepository.update).toHaveBeenCalledWith(
+        7,
+        expect.objectContaining({ status: LogStatus.EVENT_PROCESSED }),
+      );
+    });
+
     it('renews often enough that one failed renewal does not lose the claim', () => {
       expect(CLAIM_RENEW_INTERVAL_MS * 2).toBeLessThan(CLAIM_LEASE_MS);
     });

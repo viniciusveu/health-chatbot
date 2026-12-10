@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { Injectable, Logger } from '@nestjs/common';
 import { LoggingRepository } from './logging.repository';
 import { LogDto } from '@app/shared/dtos';
@@ -18,6 +19,11 @@ export const CLAIM_RENEW_INTERVAL_MS = CLAIM_LEASE_MS / 3;
 @Injectable()
 export class LoggingService {
   private readonly logger = new Logger(LoggingService.name);
+  /** The claim the code running inside holdClaim holds */
+  private readonly heldClaim = new AsyncLocalStorage<{
+    id: number;
+    token: string;
+  }>();
 
   constructor(private readonly loggingRepository: LoggingRepository) {}
 
@@ -124,6 +130,14 @@ export class LoggingService {
    * Runs `run` while renewing the claim on row `id`, so no copy takes the
    * row over while this consumer is alive and working on it. A renewal
    * that fails is logged and tried again at the next interval.
+   *
+   * If renewals keep failing (the database is unreachable for a whole
+   * lease), another copy can take the row over while `run` still works.
+   * So the outcome `run` records on row `id` (eventProcessed,
+   * messageProcessed, messageSent) is fenced by the claim token: it is only
+   * saved, with its outbox messages, while this claim still holds the row,
+   * and throws otherwise. The use cases need not pass the token: it travels
+   * with the call (AsyncLocalStorage).
    */
   async holdClaim<T>(
     id: number,
@@ -147,10 +161,29 @@ export class LoggingService {
     // Never keeps the process alive on its own.
     timer.unref();
     try {
-      return await run();
+      return await this.heldClaim.run({ id, token }, run);
     } finally {
       clearInterval(timer);
     }
+  }
+
+  /** The token of the claim held on row `id` by the code calling, if any */
+  private claimTokenFor(id: number): string | undefined {
+    const held = this.heldClaim.getStore();
+    return held?.id === id ? held.token : undefined;
+  }
+
+  private update(
+    id: number,
+    data: Partial<LogDto>,
+    outbox?: OutboxFor,
+  ): Promise<void> {
+    const claimToken = this.claimTokenFor(id);
+    return claimToken
+      ? this.loggingRepository.update(id, data, outbox, claimToken)
+      : outbox
+        ? this.loggingRepository.update(id, data, outbox)
+        : this.loggingRepository.update(id, data);
   }
 
   /**
@@ -173,7 +206,7 @@ export class LoggingService {
         logToUpdate.type = LogType.ERROR;
       }
 
-      await this.loggingRepository.update(id, logToUpdate, outbox);
+      await this.update(id, logToUpdate, outbox);
     } catch (error) {
       throw new Error(error, { cause: error });
     }
@@ -192,7 +225,7 @@ export class LoggingService {
         logToUpdate.type = LogType.ERROR;
       }
 
-      await this.loggingRepository.update(id, logToUpdate);
+      await this.update(id, logToUpdate);
     } catch (error) {
       throw new Error(error, { cause: error });
     }
@@ -256,7 +289,7 @@ export class LoggingService {
         logToUpdate.type = LogType.ERROR;
       }
 
-      await this.loggingRepository.update(id, logToUpdate, outbox);
+      await this.update(id, logToUpdate, outbox);
     } catch (error) {
       throw new Error(error, { cause: error });
     }

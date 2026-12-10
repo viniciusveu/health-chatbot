@@ -4,6 +4,7 @@ import { queueOptionsFor } from '@app/shared/helpers';
 import { CLAIM_LEASE_MS } from '@app/logging/logging.service';
 import {
   ack,
+  CLAIM_RETRIES_HEADER,
   CLAIM_RETRY_DELAY_MS,
   CLAIM_RETRY_MAX,
   consumerOptions,
@@ -20,6 +21,7 @@ function delivery(headers: Record<string, unknown> = {}) {
   const channel = {
     ack: jest.fn(),
     nack: jest.fn(),
+    assertQueue: jest.fn().mockResolvedValue({}),
     // A confirm channel: the callback runs once the broker has the message.
     sendToQueue: jest.fn(
       (_queue: string, _content: Buffer, _options: object, confirmed) =>
@@ -61,12 +63,19 @@ describe('ack and deadLetter', () => {
     expect(channel.ack).toHaveBeenCalledWith(message);
   });
 
-  it('dead-letters the message: rejected, not requeued', () => {
+  it('dead-letters the message: rejected, not requeued, once its queue exists', async () => {
     const { message, channel, context } = delivery();
 
-    deadLetter(context);
+    await deadLetter(context, 'chatbot_queue');
 
+    // Without the queue, the broker would drop the dead letter.
+    expect(channel.assertQueue).toHaveBeenCalledWith('chatbot_queue.dlq', {
+      durable: true,
+    });
     expect(channel.nack).toHaveBeenCalledWith(message, false, false);
+    expect(channel.assertQueue.mock.invocationCallOrder[0]).toBeLessThan(
+      channel.nack.mock.invocationCallOrder[0],
+    );
   });
 });
 
@@ -76,17 +85,29 @@ describe('retryLater', () => {
   });
 
   it('sends a copy to <queue>.retry with a per-message delay, then acks', async () => {
-    const { message, channel, context } = delivery();
+    const { message, channel, context } = delivery({ trace: 'kept' });
 
     await expect(retryLater(context, 'message_worker_queue')).resolves.toBe(
       true,
     );
 
+    // Declared first: a publish to a missing queue is confirmed and dropped.
+    expect(channel.assertQueue).toHaveBeenCalledWith(
+      'message_worker_queue.retry',
+      {
+        durable: true,
+        arguments: {
+          'x-dead-letter-exchange': '',
+          'x-dead-letter-routing-key': 'message_worker_queue',
+        },
+      },
+    );
     expect(channel.sendToQueue).toHaveBeenCalledWith(
       'message_worker_queue.retry',
       message.content,
       expect.objectContaining({
         contentType: 'application/json',
+        headers: { trace: 'kept', [CLAIM_RETRIES_HEADER]: 1 },
         expiration: String(CLAIM_RETRY_DELAY_MS),
         persistent: true,
       }),
@@ -111,15 +132,7 @@ describe('retryLater', () => {
 
   it('dead-letters the message once it made every round', async () => {
     const { message, channel, context } = delivery({
-      'x-death': [
-        // Counted by the broker each time the copy expired back.
-        {
-          queue: 'chatbot_queue.retry',
-          reason: 'expired',
-          count: CLAIM_RETRY_MAX,
-        },
-        { queue: 'chatbot_queue', reason: 'rejected', count: 1 },
-      ],
+      [CLAIM_RETRIES_HEADER]: CLAIM_RETRY_MAX,
     });
 
     await expect(retryLater(context, 'chatbot_queue')).resolves.toBe(false);
@@ -128,18 +141,20 @@ describe('retryLater', () => {
     expect(channel.nack).toHaveBeenCalledWith(message, false, false);
   });
 
-  it('keeps retrying before the last round', async () => {
+  it('counts the rounds in its own header', async () => {
     const { channel, context } = delivery({
+      [CLAIM_RETRIES_HEADER]: CLAIM_RETRY_MAX - 1,
+      // Ignored: RabbitMQ 4 no longer updates one a client republished.
       'x-death': [
-        {
-          queue: 'chatbot_queue.retry',
-          reason: 'expired',
-          count: CLAIM_RETRY_MAX - 1,
-        },
+        { queue: 'chatbot_queue.retry', reason: 'expired', count: 99 },
       ],
     });
 
     await expect(retryLater(context, 'chatbot_queue')).resolves.toBe(true);
-    expect(channel.sendToQueue).toHaveBeenCalledTimes(1);
+    expect(
+      (channel.sendToQueue.mock.calls[0][2] as { headers: object }).headers,
+    ).toMatchObject({
+      [CLAIM_RETRIES_HEADER]: CLAIM_RETRY_MAX,
+    });
   });
 });
