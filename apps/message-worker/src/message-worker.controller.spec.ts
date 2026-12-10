@@ -12,13 +12,26 @@ const mockMessageWorkerService = {
   sendMessage: jest.fn(),
   receiveMessage: jest.fn(),
 };
-const mockLoggingService = { claimSend: jest.fn() };
+const mockLoggingService = {
+  claimSend: jest.fn(),
+  holdClaim: jest.fn((_id: number, _token: string, run: () => unknown) =>
+    run(),
+  ),
+};
 
 /** A delivery's context, with the channel that settles it */
 function delivery() {
-  const channel = { ack: jest.fn(), nack: jest.fn() };
+  const channel = {
+    ack: jest.fn(),
+    nack: jest.fn(),
+    sendToQueue: jest.fn((_q, _c, _o, confirmed) => confirmed(null)),
+  };
   const context = {
-    getMessage: () => ({ fields: { deliveryTag: 1 } }),
+    getMessage: () => ({
+      fields: { deliveryTag: 1 },
+      content: Buffer.from('{}'),
+      properties: { headers: {} },
+    }),
     getChannelRef: () => channel,
   } as unknown as RmqContext;
   return { context, channel };
@@ -31,7 +44,10 @@ describe('MessageWorkerController', () => {
     // Reset mocks before each test to ensure isolation
     jest.clearAllMocks();
     jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
-    mockLoggingService.claimSend.mockResolvedValue('claimed');
+    mockLoggingService.claimSend.mockResolvedValue({
+      outcome: 'claimed',
+      token: 'token-a',
+    });
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [MessageWorkerController],
@@ -71,6 +87,11 @@ describe('MessageWorkerController', () => {
       await controller.sendMessage(testData, context);
 
       expect(mockLoggingService.claimSend).toHaveBeenCalledWith(456);
+      expect(mockLoggingService.holdClaim).toHaveBeenCalledWith(
+        456,
+        'token-a',
+        expect.any(Function),
+      );
       expect(mockMessageWorkerService.sendMessage).toHaveBeenCalledWith(
         testData,
       );
@@ -79,7 +100,7 @@ describe('MessageWorkerController', () => {
     });
 
     it('acks, without sending it, a copy of a message already sent', async () => {
-      mockLoggingService.claimSend.mockResolvedValue('done');
+      mockLoggingService.claimSend.mockResolvedValue({ outcome: 'done' });
       const { context, channel } = delivery();
 
       await controller.sendMessage(testData, context);
@@ -88,8 +109,25 @@ describe('MessageWorkerController', () => {
       expect(channel.ack).toHaveBeenCalledTimes(1);
     });
 
-    it('dead-letters a copy while another consumer holds the claim', async () => {
-      mockLoggingService.claimSend.mockResolvedValue('held');
+    it('sends a copy back to the queue later while another consumer holds the claim', async () => {
+      mockLoggingService.claimSend.mockResolvedValue({ outcome: 'held' });
+      const { context, channel } = delivery();
+
+      await controller.sendMessage(testData, context);
+
+      expect(mockMessageWorkerService.sendMessage).not.toHaveBeenCalled();
+      expect(channel.sendToQueue).toHaveBeenCalledWith(
+        'message_worker_queue.retry',
+        expect.any(Buffer),
+        expect.objectContaining({ expiration: '60000' }),
+        expect.any(Function),
+      );
+      expect(channel.ack).toHaveBeenCalledTimes(1);
+      expect(channel.nack).not.toHaveBeenCalled();
+    });
+
+    it('dead-letters a message whose event has no log row', async () => {
+      mockLoggingService.claimSend.mockResolvedValue({ outcome: 'missing' });
       const { context, channel } = delivery();
 
       await controller.sendMessage(testData, context);
@@ -100,7 +138,6 @@ describe('MessageWorkerController', () => {
         false,
         false,
       );
-      expect(channel.ack).not.toHaveBeenCalled();
     });
 
     it('dead-letters a message without a valid eventId, without claiming anything', async () => {

@@ -1,8 +1,12 @@
 import { Controller, Logger } from '@nestjs/common';
 import { Ctx, EventPattern, Payload, RmqContext } from '@nestjs/microservices';
-import { ContextOptions, InternalContextOptions } from '@app/shared/enums';
+import {
+  ContextOptions,
+  InternalContextOptions,
+  QueuesEnum,
+} from '@app/shared/enums';
 import { EventDataDto, type ReceivedMessageDto } from '@app/shared/dtos';
-import { ack, deadLetter } from '@app/rabbitmq';
+import { ack, deadLetter, retryLater } from '@app/rabbitmq';
 import { AppointmentCreatedUseCase } from '../../application/use-cases/appointment-created.use-case';
 import { ConfirmAppointmentUseCase } from '../../application/use-cases/confirm-appointment.use-case';
 import { MessageReceivedUseCase } from '../../application/use-cases/message-received.use-case';
@@ -66,13 +70,18 @@ export class ChatbotController {
   /**
    * Events and patients' messages come from the outbox, which delivers at
    * least once, so only the copy that claims the row runs `handle`: a
-   * patient never gets the same WhatsApp twice.
+   * patient never gets the same WhatsApp twice. The claim is renewed while
+   * `handle` runs (holdClaim).
    *
-   * The queue is consumed with manual acks (see main.ts). The message is
-   * acked once it was handled, or when it is a copy of one already handled.
-   * It is dead-lettered, to be looked at and replayed, when it cannot be
-   * handled: no valid eventId, another consumer still holds the claim, or
-   * `handle` or the claim throws (Nest does it, nackOnInternalError).
+   * The queue is consumed with manual acks (see main.ts), and each outcome
+   * settles the delivery:
+   * - handled, or a copy of a message already handled: acked;
+   * - another consumer holds the claim (it is still working, or died and
+   *   its lease has not run out): back in the queue a minute later, when
+   *   it finds the message done or takes it over;
+   * - no valid eventId, or no such row: dead-lettered, to be looked at;
+   * - `handle` or the claim throws: dead-lettered by Nest
+   *   (nackOnInternalError), to be replayed.
    */
   private async handleOnce(
     context: RmqContext,
@@ -92,20 +101,28 @@ export class ChatbotController {
         ? await this.loggingService.claimMessage(eventId)
         : await this.loggingService.claimEvent(eventId);
 
-    if (claim === 'held') {
-      // Its consumer is working on it, or died and its lease has not run
-      // out yet. Replayed later, the copy finds it done or takes it over.
-      this.logger.warn(
-        `${what} ${eventId} is claimed by another consumer, copy dead-lettered`,
-      );
-      deadLetter(context);
-      return;
+    switch (claim.outcome) {
+      case 'claimed':
+        await this.loggingService.holdClaim(eventId, claim.token, handle);
+        ack(context);
+        return;
+      case 'done':
+        this.logger.warn(
+          `${what} ${eventId} was already handled, copy skipped`,
+        );
+        ack(context);
+        return;
+      case 'held':
+        this.logger.warn(
+          (await retryLater(context, QueuesEnum.CHATBOT))
+            ? `${what} ${eventId} is claimed by another consumer, copy retried later`
+            : `${what} ${eventId} is still claimed after every retry, copy dead-lettered`,
+        );
+        return;
+      case 'missing':
+        this.logger.warn(`${what} ${eventId} has no log row, dead-lettered`);
+        deadLetter(context);
+        return;
     }
-    if (claim === 'done') {
-      this.logger.warn(`${what} ${eventId} was already handled, copy skipped`);
-    } else {
-      await handle();
-    }
-    ack(context);
   }
 }

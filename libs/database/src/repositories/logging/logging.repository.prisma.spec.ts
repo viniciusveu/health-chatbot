@@ -120,11 +120,11 @@ describe('LoggingRepositoryPrisma', () => {
     });
   });
 
-  describe('claim', () => {
-    /** The SQL text of the claim's UPDATE, with its parameters as $n */
-    const sqlOf = (call: unknown[]) =>
-      (call[0] as string[]).join('$').replace(/\s+/g, ' ');
+  /** The SQL text of a raw statement, with its parameters as $ */
+  const sqlOf = (call: unknown[]) =>
+    (call[0] as string[]).join('$').replace(/\s+/g, ' ');
 
+  describe('claim', () => {
     it('claims the row with a lease computed by the database', async () => {
       const { prisma, repository } = buildPrisma();
       prisma.$executeRaw.mockResolvedValue(1);
@@ -136,7 +136,7 @@ describe('LoggingRepositoryPrisma', () => {
           'event_processing',
           120_000,
         ),
-      ).resolves.toBe('claimed');
+      ).resolves.toEqual({ outcome: 'claimed', token: expect.any(String) });
 
       const [call] = prisma.$executeRaw.mock.calls;
       expect(sqlOf(call)).toContain(
@@ -146,6 +146,7 @@ describe('LoggingRepositoryPrisma', () => {
       expect(sqlOf(call)).toContain(
         "COALESCE(claimed_until, '-infinity') < now()",
       );
+      expect(sqlOf(call)).toContain('claim_token = $::uuid');
       expect(call.slice(1)).toEqual(
         expect.arrayContaining(['event_processing', 120, 7]),
       );
@@ -166,12 +167,15 @@ describe('LoggingRepositoryPrisma', () => {
           'message_sending',
           120_000,
         ),
-      ).resolves.toBe('held');
+      ).resolves.toEqual({ outcome: 'held' });
     });
 
-    it.each([[{ status: 'message_sent' }], [null]])(
-      'answers done when the row is past that step or missing (%p)',
-      async (row) => {
+    it.each([
+      [{ status: 'message_sent' }, 'done'],
+      [null, 'missing'],
+    ])(
+      'answers by the row when the claim fails (%p: %s)',
+      async (row, outcome) => {
         const { prisma, repository } = buildPrisma();
         prisma.$executeRaw.mockResolvedValue(0);
         prisma.messageLog.findUnique.mockResolvedValue(row);
@@ -183,7 +187,7 @@ describe('LoggingRepositoryPrisma', () => {
             'message_sending',
             120_000,
           ),
-        ).resolves.toBe('done');
+        ).resolves.toEqual({ outcome });
       },
     );
 
@@ -199,6 +203,37 @@ describe('LoggingRepositoryPrisma', () => {
         ),
       ).rejects.toThrow('integer id');
       expect(prisma.$executeRaw).not.toHaveBeenCalled();
+    });
+
+    it('gives each claim its own token', async () => {
+      const { prisma, repository } = buildPrisma();
+      prisma.$executeRaw.mockResolvedValue(1);
+      const claim = () =>
+        repository.claim(7, { in: ['a'] }, 'b', 60_000) as Promise<{
+          token: string;
+        }>;
+
+      const [first, second] = [await claim(), await claim()];
+
+      expect(first.token).not.toBe(second.token);
+    });
+  });
+
+  describe('renewClaim', () => {
+    it('extends the lease only while the token is the current claim', async () => {
+      const { prisma, repository } = buildPrisma();
+      prisma.$executeRaw.mockResolvedValueOnce(1).mockResolvedValueOnce(0);
+
+      await expect(repository.renewClaim(7, 'token-a', 60_000)).resolves.toBe(
+        true,
+      );
+      await expect(repository.renewClaim(7, 'token-a', 60_000)).resolves.toBe(
+        false,
+      );
+
+      const [call] = prisma.$executeRaw.mock.calls;
+      expect(sqlOf(call)).toContain('WHERE id = $ AND claim_token = $::uuid');
+      expect(call.slice(1)).toEqual([60, 7, 'token-a']);
     });
   });
 

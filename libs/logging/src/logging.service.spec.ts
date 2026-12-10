@@ -1,5 +1,10 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { CLAIM_LEASE_MS, LoggingService } from './logging.service';
+import {
+  CLAIM_LEASE_MS,
+  CLAIM_RENEW_INTERVAL_MS,
+  LoggingService,
+} from './logging.service';
+import { Logger } from '@nestjs/common';
 import { LoggingRepository } from './logging.repository';
 import { LogDto } from '@app/shared/dtos';
 import { LogType, LogStatus, ContextOptions } from '@app/shared/enums';
@@ -16,6 +21,7 @@ describe('LoggingService', () => {
       create: jest.fn(),
       update: jest.fn(),
       claim: jest.fn(),
+      renewClaim: jest.fn(),
       findByIdempotencyKey: jest.fn(),
     };
 
@@ -119,9 +125,15 @@ describe('LoggingService', () => {
 
   describe('claimMessage', () => {
     it('moves a patient message from received to processing, with a lease', async () => {
-      (mockLoggingRepository.claim as jest.Mock).mockResolvedValue('claimed');
+      (mockLoggingRepository.claim as jest.Mock).mockResolvedValue({
+        outcome: 'claimed',
+        token: 't',
+      });
 
-      await expect(service.claimMessage(8)).resolves.toBe('claimed');
+      await expect(service.claimMessage(8)).resolves.toEqual({
+        outcome: 'claimed',
+        token: 't',
+      });
       expect(mockLoggingRepository.claim).toHaveBeenCalledWith(
         8,
         { in: [LogStatus.MESSAGE_RECEIVED] },
@@ -133,9 +145,11 @@ describe('LoggingService', () => {
 
   describe('claimSend', () => {
     it('claims a send from any status before sending, with a lease', async () => {
-      (mockLoggingRepository.claim as jest.Mock).mockResolvedValue('done');
+      (mockLoggingRepository.claim as jest.Mock).mockResolvedValue({
+        outcome: 'done',
+      });
 
-      await expect(service.claimSend(9)).resolves.toBe('done');
+      await expect(service.claimSend(9)).resolves.toEqual({ outcome: 'done' });
       expect(mockLoggingRepository.claim).toHaveBeenCalledWith(
         9,
         { notIn: [LogStatus.MESSAGE_SENDING, LogStatus.MESSAGE_SENT] },
@@ -182,9 +196,15 @@ describe('LoggingService', () => {
 
   describe('claimEvent', () => {
     it('moves the event from received to processing, with a lease', async () => {
-      (mockLoggingRepository.claim as jest.Mock).mockResolvedValue('claimed');
+      (mockLoggingRepository.claim as jest.Mock).mockResolvedValue({
+        outcome: 'claimed',
+        token: 't',
+      });
 
-      await expect(service.claimEvent(7)).resolves.toBe('claimed');
+      await expect(service.claimEvent(7)).resolves.toEqual({
+        outcome: 'claimed',
+        token: 't',
+      });
       expect(mockLoggingRepository.claim).toHaveBeenCalledWith(
         7,
         { in: [LogStatus.EVENT_RECEIVED] },
@@ -194,9 +214,72 @@ describe('LoggingService', () => {
     });
 
     it('passes on that another consumer holds the event', async () => {
-      (mockLoggingRepository.claim as jest.Mock).mockResolvedValue('held');
+      (mockLoggingRepository.claim as jest.Mock).mockResolvedValue({
+        outcome: 'held',
+      });
 
-      await expect(service.claimEvent(7)).resolves.toBe('held');
+      await expect(service.claimEvent(7)).resolves.toEqual({ outcome: 'held' });
+    });
+  });
+
+  describe('holdClaim', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+      jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    });
+    afterEach(() => jest.useRealTimers());
+
+    /** A handler that finishes when the test says so */
+    function slowHandler() {
+      let finish!: (value: string) => void;
+      const done = new Promise<string>((resolve) => (finish = resolve));
+      return { run: () => done, finish };
+    }
+
+    it('renews the lease while the handler runs, and stops after', async () => {
+      (mockLoggingRepository.renewClaim as jest.Mock).mockResolvedValue(true);
+      const handler = slowHandler();
+
+      const held = service.holdClaim(7, 'token-a', handler.run);
+      await jest.advanceTimersByTimeAsync(CLAIM_RENEW_INTERVAL_MS * 3);
+      handler.finish('result');
+
+      await expect(held).resolves.toBe('result');
+      expect(mockLoggingRepository.renewClaim).toHaveBeenCalledTimes(3);
+      expect(mockLoggingRepository.renewClaim).toHaveBeenCalledWith(
+        7,
+        'token-a',
+        CLAIM_LEASE_MS,
+      );
+      await jest.advanceTimersByTimeAsync(CLAIM_RENEW_INTERVAL_MS * 3);
+      expect(mockLoggingRepository.renewClaim).toHaveBeenCalledTimes(3);
+    });
+
+    it('renews often enough that one failed renewal does not lose the claim', () => {
+      expect(CLAIM_RENEW_INTERVAL_MS * 2).toBeLessThan(CLAIM_LEASE_MS);
+    });
+
+    it('keeps the handler running when a renewal fails, and stops when it throws', async () => {
+      (mockLoggingRepository.renewClaim as jest.Mock)
+        .mockRejectedValueOnce(new Error('db blip'))
+        .mockResolvedValueOnce(false);
+      let fail!: (error: Error) => void;
+      const failing = new Promise<never>((_, reject) => (fail = reject));
+
+      const held = service.holdClaim(7, 'token-a', () => failing);
+      const outcome = expect(held).rejects.toThrow('handler failed');
+      await jest.advanceTimersByTimeAsync(CLAIM_RENEW_INTERVAL_MS * 2);
+      fail(new Error('handler failed'));
+      await outcome;
+
+      expect(Logger.prototype.warn).toHaveBeenCalledWith(
+        'Row 7: could not renew the claim (Error)',
+      );
+      expect(Logger.prototype.warn).toHaveBeenCalledWith(
+        'Row 7: the claim was taken over, not renewed',
+      );
+      await jest.advanceTimersByTimeAsync(CLAIM_RENEW_INTERVAL_MS * 3);
+      expect(mockLoggingRepository.renewClaim).toHaveBeenCalledTimes(2);
     });
   });
 

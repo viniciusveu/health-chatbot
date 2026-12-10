@@ -1,2 +1,2 @@
 export * from './consumer';
-export * from './dead-letter-queue';
+export * from './consumer-queues';

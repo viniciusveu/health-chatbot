@@ -14,8 +14,16 @@ jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
 
 /** A delivery's context, with the channel that settles it */
 function delivery() {
-  const message = { fields: { deliveryTag: 1 } };
-  const channel = { ack: jest.fn(), nack: jest.fn() };
+  const message = {
+    fields: { deliveryTag: 1 },
+    content: Buffer.from('{}'),
+    properties: { headers: {} },
+  };
+  const channel = {
+    ack: jest.fn(),
+    nack: jest.fn(),
+    sendToQueue: jest.fn((_q, _c, _o, confirmed) => confirmed(null)),
+  };
   const context = {
     getMessage: () => message,
     getChannelRef: () => channel,
@@ -30,6 +38,10 @@ function delivery() {
       !channel.ack.mock.calls.length,
     settled: () =>
       channel.ack.mock.calls.length + channel.nack.mock.calls.length,
+    /** Sent to the retry queue, to come back after the lease, then acked */
+    retried: () =>
+      channel.sendToQueue.mock.calls.map(([queue]) => queue).join() ===
+        'chatbot_queue.retry' && channel.ack.mock.calls.length === 1,
   };
 }
 
@@ -40,12 +52,19 @@ describe('ChatbotController', () => {
   let appointmentCreatedUseCase: AppointmentCreatedUseCase;
   let messageReceivedUseCase: MessageReceivedUseCase;
   let getAppointmentFeedbackUseCase: GetAppointmentFeedbackUseCase;
-  const loggingService = { claimEvent: jest.fn(), claimMessage: jest.fn() };
+  const loggingService = {
+    claimEvent: jest.fn(),
+    claimMessage: jest.fn(),
+    holdClaim: jest.fn((_id: number, _token: string, run: () => unknown) =>
+      run(),
+    ),
+  };
+  const claimed = { outcome: 'claimed', token: 'token-a' };
 
   beforeEach(async () => {
     jest.clearAllMocks();
-    loggingService.claimEvent.mockResolvedValue('claimed');
-    loggingService.claimMessage.mockResolvedValue('claimed');
+    loggingService.claimEvent.mockResolvedValue(claimed);
+    loggingService.claimMessage.mockResolvedValue(claimed);
 
     const app: TestingModule = await Test.createTestingModule({
       controllers: [ChatbotController],
@@ -116,12 +135,18 @@ describe('ChatbotController', () => {
       await chatbotController.messageReceived(message, context);
 
       expect(loggingService.claimMessage).toHaveBeenCalledWith(123);
+      // The claim is renewed while the use case runs.
+      expect(loggingService.holdClaim).toHaveBeenCalledWith(
+        123,
+        'token-a',
+        expect.any(Function),
+      );
       expect(messageReceivedUseCase.execute).toHaveBeenCalledWith(message);
       expect(acked()).toBe(true);
     });
 
     it('acks, without handling it, a copy of a message already handled', async () => {
-      loggingService.claimMessage.mockResolvedValue('done');
+      loggingService.claimMessage.mockResolvedValue({ outcome: 'done' });
       const { context, acked } = delivery();
 
       await chatbotController.messageReceived(message, context);
@@ -157,7 +182,7 @@ describe('ChatbotController', () => {
     };
 
     it('acks, without handling them, copies of events already handled', async () => {
-      loggingService.claimEvent.mockResolvedValue('done');
+      loggingService.claimEvent.mockResolvedValue({ outcome: 'done' });
       const deliveries = [delivery(), delivery(), delivery()];
 
       await chatbotController.appointmentCreated(
@@ -180,15 +205,25 @@ describe('ChatbotController', () => {
       expect(deliveries.every(({ acked }) => acked())).toBe(true);
     });
 
-    it('dead-letters a copy while another consumer holds the claim', async () => {
-      // Say the consumer that claimed it died: the copy is replayed later,
-      // once the lease has run out.
-      loggingService.claimEvent.mockResolvedValue('held');
-      const { context, deadLettered } = delivery();
+    it('sends a copy back to the queue later while another consumer holds the claim', async () => {
+      // Say the consumer that claimed it died: by the time the copy comes
+      // back, the lease has run out and the copy takes the event over.
+      loggingService.claimEvent.mockResolvedValue({ outcome: 'held' });
+      const { context, retried } = delivery();
 
       await chatbotController.confirmAppointment(message, context);
 
       expect(confirmAppointmentUseCase.execute).not.toHaveBeenCalled();
+      expect(retried()).toBe(true);
+    });
+
+    it('dead-letters an event whose log row does not exist', async () => {
+      loggingService.claimEvent.mockResolvedValue({ outcome: 'missing' });
+      const { context, deadLettered } = delivery();
+
+      await chatbotController.appointmentCreated(message, context);
+
+      expect(appointmentCreatedUseCase.execute).not.toHaveBeenCalled();
       expect(deadLettered()).toBe(true);
     });
 

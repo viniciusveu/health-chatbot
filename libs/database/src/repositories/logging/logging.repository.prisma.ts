@@ -1,6 +1,7 @@
 import { LogDto } from '@app/shared/dtos';
+import { randomUUID } from 'node:crypto';
 import type {
-  ClaimResult,
+  Claim,
   LoggingRepositoryInterface,
   StatusCondition,
 } from './logging.repository.interface';
@@ -43,10 +44,11 @@ export class LoggingRepositoryPrisma implements LoggingRepositoryInterface {
     from: StatusCondition,
     to: string,
     leaseMs: number,
-  ): Promise<ClaimResult> {
+  ): Promise<Claim> {
     if (!Number.isInteger(id)) {
       throw new Error(`claim needs an integer id, got ${typeof id}`);
     }
+    const token = randomUUID();
     const statusMatches =
       'in' in from
         ? Prisma.sql`status = ANY(${from.in}::text[])`
@@ -55,23 +57,39 @@ export class LoggingRepositoryPrisma implements LoggingRepositoryInterface {
     const claimed = await this.prisma.$executeRaw`
       UPDATE "MessageLog"
       SET status = ${to},
-          claimed_until = now() + make_interval(secs => ${leaseMs / 1000})
+          claimed_until = now() + make_interval(secs => ${leaseMs / 1000}),
+          claim_token = ${token}::uuid
       WHERE id = ${id}
         AND (${statusMatches}
           OR (status = ${to}
             AND COALESCE(claimed_until, '-infinity') < now()))`;
     if (claimed === 1) {
-      return 'claimed';
+      return { outcome: 'claimed', token };
     }
 
     // Only a copy gets here, so the extra read is rare. If the row changed
-    // since the update, either answer is safe: a finished row is `done`, and
-    // a `held` copy is dead-lettered and can be replayed.
+    // since the update, any answer is safe: a finished row is `done`, and a
+    // `held` copy comes back after the lease.
     const row = await this.prisma.messageLog.findUnique({
       where: { id },
       select: { status: true },
     });
-    return row?.status === to ? 'held' : 'done';
+    if (!row) {
+      return { outcome: 'missing' };
+    }
+    return { outcome: row.status === to ? 'held' : 'done' };
+  }
+
+  async renewClaim(
+    id: number,
+    token: string,
+    leaseMs: number,
+  ): Promise<boolean> {
+    const renewed = await this.prisma.$executeRaw`
+      UPDATE "MessageLog"
+      SET claimed_until = now() + make_interval(secs => ${leaseMs / 1000})
+      WHERE id = ${id} AND claim_token = ${token}::uuid`;
+    return renewed === 1;
   }
 
   async findByContactInfo(contactInfo: string): Promise<LogDto[]> {

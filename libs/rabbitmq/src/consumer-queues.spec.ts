@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { EventEmitter } from 'node:events';
 import type { AmqpConnectionManager } from 'amqp-connection-manager';
-import { DeadLetterQueue } from './dead-letter-queue';
+import { ConsumerQueues } from './consumer-queues';
 
 function fakeConnection() {
   const channelWrapper = new EventEmitter();
@@ -21,57 +21,65 @@ function fakeConnection() {
   };
 }
 
-describe('DeadLetterQueue', () => {
+describe('ConsumerQueues', () => {
   beforeEach(() => {
     jest.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
     jest.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
   });
 
-  it('declares <queue>.dlq as a durable queue on every connect', async () => {
+  it('declares <queue>.dlq and <queue>.retry on every connect', async () => {
     const fake = fakeConnection();
     const connect = jest.fn(
       () => fake.connection as unknown as AmqpConnectionManager,
     );
-    const dlq = new DeadLetterQueue('chatbot_queue', connect);
+    const queues = new ConsumerQueues('chatbot_queue', connect);
 
-    dlq.onApplicationBootstrap();
+    queues.onApplicationBootstrap();
     const channel = { assertQueue: jest.fn().mockResolvedValue({}) };
     await fake.connected(channel);
     await fake.connected(channel);
 
     expect(connect).toHaveBeenCalledTimes(1);
-    expect(channel.assertQueue).toHaveBeenCalledTimes(2);
+    expect(channel.assertQueue).toHaveBeenCalledTimes(4);
     expect(channel.assertQueue).toHaveBeenCalledWith('chatbot_queue.dlq', {
       durable: true,
+    });
+    // Its expired messages go back to the queue they came from.
+    expect(channel.assertQueue).toHaveBeenCalledWith('chatbot_queue.retry', {
+      durable: true,
+      arguments: {
+        'x-dead-letter-exchange': '',
+        'x-dead-letter-routing-key': 'chatbot_queue',
+      },
     });
   });
 
   it('logs a failed declaration instead of crashing the process', () => {
     const fake = fakeConnection();
-    const dlq = new DeadLetterQueue(
+    const queues = new ConsumerQueues(
       'chatbot_queue',
       () => fake.connection as unknown as AmqpConnectionManager,
     );
-    dlq.onApplicationBootstrap();
+    queues.onApplicationBootstrap();
 
     // An 'error' event without a listener would throw.
     expect(() =>
       fake.channelWrapper.emit('error', new Error('PRECONDITION_FAILED')),
     ).not.toThrow();
     expect(Logger.prototype.error).toHaveBeenCalledWith(
-      expect.stringContaining('Could not declare chatbot_queue.dlq'),
+      expect.stringContaining('Could not declare the queues of chatbot_queue'),
     );
   });
 
   it('closes the connection on shutdown', async () => {
     const fake = fakeConnection();
-    const dlq = new DeadLetterQueue(
+    const queues = new ConsumerQueues(
       'chatbot_queue',
       () => fake.connection as unknown as AmqpConnectionManager,
     );
-    dlq.onApplicationBootstrap();
+    queues.onApplicationBootstrap();
 
-    await dlq.onModuleDestroy();
+    await queues.onModuleDestroy();
 
     expect(fake.connection.close).toHaveBeenCalledTimes(1);
   });

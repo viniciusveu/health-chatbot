@@ -1,19 +1,24 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { LoggingRepository } from './logging.repository';
 import { LogDto } from '@app/shared/dtos';
 import { LogType, LogStatus } from '@app/shared/enums';
-import type { ClaimResult, OutboxFor } from '@app/database';
+import type { Claim, OutboxFor } from '@app/database';
+import { describeError } from '@app/shared/helpers';
 
 /**
- * How long a consumer may work on a message it claimed before a new copy
- * can take it over. Far above the slowest handler (a Twilio send takes a
- * few seconds), so a live consumer is never overtaken; also how long a
- * message whose consumer died waits before it can be handled again.
+ * How long a claim lasts without being renewed. holdClaim renews it while
+ * the handler runs, however long that takes (an LLM call can take
+ * minutes), so it only runs out when the consumer died: this is how long
+ * its message waits before another copy can take it over.
  */
-export const CLAIM_LEASE_MS = 2 * 60 * 1000;
+export const CLAIM_LEASE_MS = 60 * 1000;
+/** A third of the lease: two renewals in a row can fail before it runs out. */
+export const CLAIM_RENEW_INTERVAL_MS = CLAIM_LEASE_MS / 3;
 
 @Injectable()
 export class LoggingService {
+  private readonly logger = new Logger(LoggingService.name);
+
   constructor(private readonly loggingRepository: LoggingRepository) {}
 
   async getLastLogByContactInfo(contactNumber: string): Promise<LogDto> {
@@ -75,12 +80,12 @@ export class LoggingService {
    * the claim is a single conditional statement, so two copies handled at
    * the same time cannot both get it.
    *
-   * The claim is a lease (CLAIM_LEASE_MS). If the consumer dies before
-   * finishing, RabbitMQ delivers the message again (manual acks), and once
-   * the lease has run out that copy takes the event over. Until then a copy
-   * gets `held`.
+   * The claim is a lease (CLAIM_LEASE_MS), renewed by holdClaim while the
+   * handler runs. If the consumer dies, RabbitMQ delivers the message again
+   * (manual acks), and once the lease has run out that copy takes the event
+   * over. Until then a copy gets `held`.
    */
-  async claimEvent(id: number): Promise<ClaimResult> {
+  async claimEvent(id: number): Promise<Claim> {
     return this.loggingRepository.claim(
       id,
       { in: [LogStatus.EVENT_RECEIVED] },
@@ -90,7 +95,7 @@ export class LoggingService {
   }
 
   /** Claims a patient's message for processing, as claimEvent does. */
-  async claimMessage(id: number): Promise<ClaimResult> {
+  async claimMessage(id: number): Promise<Claim> {
     return this.loggingRepository.claim(
       id,
       { in: [LogStatus.MESSAGE_RECEIVED] },
@@ -106,13 +111,46 @@ export class LoggingService {
    * expired lease sends again: the patient may get the message twice if the
    * consumer died after Twilio accepted it, which beats never getting it.
    */
-  async claimSend(id: number): Promise<ClaimResult> {
+  async claimSend(id: number): Promise<Claim> {
     return this.loggingRepository.claim(
       id,
       { notIn: [LogStatus.MESSAGE_SENDING, LogStatus.MESSAGE_SENT] },
       LogStatus.MESSAGE_SENDING,
       CLAIM_LEASE_MS,
     );
+  }
+
+  /**
+   * Runs `run` while renewing the claim on row `id`, so no copy takes the
+   * row over while this consumer is alive and working on it. A renewal
+   * that fails is logged and tried again at the next interval.
+   */
+  async holdClaim<T>(
+    id: number,
+    token: string,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    const renew = async () => {
+      try {
+        if (
+          !(await this.loggingRepository.renewClaim(id, token, CLAIM_LEASE_MS))
+        ) {
+          this.logger.warn(`Row ${id}: the claim was taken over, not renewed`);
+        }
+      } catch (error) {
+        this.logger.warn(
+          `Row ${id}: could not renew the claim (${describeError(error)})`,
+        );
+      }
+    };
+    const timer = setInterval(() => void renew(), CLAIM_RENEW_INTERVAL_MS);
+    // Never keeps the process alive on its own.
+    timer.unref();
+    try {
+      return await run();
+    } finally {
+      clearInterval(timer);
+    }
   }
 
   /**

@@ -108,11 +108,13 @@ sequenceDiagram
   publish is retried with exponential backoff. Delivery is at least once, so each consumer
   claims a message with a conditional update and skips a second copy: a patient never gets the
   same WhatsApp twice. The outbox needs `DB_TYPE=prisma`; with Knex the services do not start.
-- Manual acks and dead-letter queues. The Nest consumers ack a message only once it was
-  handled, so if a service dies halfway, RabbitMQ delivers the message again. A claim is a
-  2-minute lease: a copy that arrives while it runs is dead-lettered instead of dropped, and
-  once the lease has run out a replayed copy takes the message over. Messages that fail, have
-  no valid id or wait past the queue's TTL go to `<queue>.dlq`, which each service declares.
+- Manual acks, leases and dead-letter queues. The Nest consumers ack a message only once it
+  was handled, so if a service dies halfway, RabbitMQ delivers the message again. A claim is a
+  1-minute lease, renewed while the handler runs (an LLM call can take minutes), so it only runs
+  out when its consumer died. A copy that finds the claim held waits a minute in
+  `<queue>.retry` and comes back: by then a dead consumer's lease has run out, and the copy
+  takes the message over. Messages that fail, have no valid id or wait past the queue's TTL go
+  to `<queue>.dlq`. Each service declares both queues for the queue it consumes.
 - Twilio sends are retried with exponential backoff and full jitter, but only on errors where
   the message certainly was not sent (429, 503, connection refused). The Messages API has no
   idempotency key, so a blind retry could text a patient twice.
@@ -209,7 +211,7 @@ libs/
   hubspot/          HubSpot CRM client with retries
   logging/          message log and idempotency keys
   outbox/           relay that publishes the transactional outbox to RabbitMQ
-  rabbitmq/         manual acks and dead-letter queues for the Nest consumers
+  rabbitmq/         manual acks, retry and dead-letter queues for the Nest consumers
   shared/           DTOs, enums and helpers shared across services
 knowledge-base/     clinic documents the assistant answers from, plus the evaluation set
 docs/               integration guides

@@ -8,7 +8,7 @@ import { AppointmentCreatedUseCase } from './application/use-cases/appointment-c
 import { ConfirmAppointmentUseCase } from './application/use-cases/confirm-appointment.use-case';
 import { MessageReceivedUseCase } from './application/use-cases/message-received.use-case';
 import { OutboxModule } from '@app/outbox';
-import { DeadLetterQueueModule } from '@app/rabbitmq';
+import { ConsumerQueuesModule } from '@app/rabbitmq';
 import { QueuesEnum } from '@app/shared/enums';
 import { APP_FILTER, APP_INTERCEPTOR } from '@nestjs/core';
 import { LoggingInterceptor } from '@app/logging/logging.interceptor';
@@ -34,8 +34,8 @@ const USE_CASES = [
     // Publishes what the use cases save in the outbox: WhatsApp messages,
     // assistant questions and ratings for the CRM.
     OutboxModule,
-    // Keeps the messages this service rejects, and those that expire.
-    DeadLetterQueueModule.forQueue(QueuesEnum.CHATBOT),
+    // The dead-letter and retry queues of the queue it consumes.
+    ConsumerQueuesModule.forQueue(QueuesEnum.CHATBOT),
     DatabaseModule,
     LoggingModule,
   ],

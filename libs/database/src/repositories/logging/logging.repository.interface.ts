@@ -6,12 +6,16 @@ export type StatusCondition = { in: string[] } | { notIn: string[] };
 
 /**
  * The outcome of a claim:
- * - `claimed`: this consumer now holds the row, until the lease runs out;
+ * - `claimed`: this consumer now holds the row until the lease runs out,
+ *   and can renew it with `token`;
  * - `held`: another consumer holds it and its lease is still running (it is
  *   working on the row, or died doing so);
- * - `done`: the row is past this step, or does not exist.
+ * - `done`: the row is past this step;
+ * - `missing`: there is no such row.
  */
-export type ClaimResult = 'claimed' | 'held' | 'done';
+export type Claim =
+  | { outcome: 'claimed'; token: string }
+  | { outcome: 'held' | 'done' | 'missing' };
 
 export interface LoggingRepositoryInterface {
   create(data: Partial<LogDto>, outbox?: OutboxFor): Promise<number>;
@@ -27,7 +31,12 @@ export interface LoggingRepositoryInterface {
     from: StatusCondition,
     to: string,
     leaseMs: number,
-  ): Promise<ClaimResult>;
+  ): Promise<Claim>;
+  /**
+   * Extends the claim's lease to `leaseMs` from now, if it is still the
+   * claim identified by `token`, and says whether it was.
+   */
+  renewClaim(id: number, token: string, leaseMs: number): Promise<boolean>;
   findByContactInfo(contactInfo: string): Promise<LogDto[]>;
   findByIdempotencyKey(idempotencyKey: string): Promise<LogDto | null>;
 }

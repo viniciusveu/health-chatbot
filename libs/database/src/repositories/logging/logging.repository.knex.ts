@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { KnexService } from '@app/database/knex.service';
 import type {
-  ClaimResult,
+  Claim,
   LoggingRepositoryInterface,
 } from './logging.repository.interface';
 import type { OutboxFor } from '../outbox/outbox.repository.interface';
@@ -31,8 +31,12 @@ export class LoggingRepositoryKnex implements LoggingRepositoryInterface {
     await this.knexService.db('msgLogging').where({ id }).update(data);
   }
 
-  async claim(): Promise<ClaimResult> {
-    // Claims are only taken for messages from the outbox, which needs Prisma.
+  // Claims are only taken for messages from the outbox, which needs Prisma.
+  async claim(): Promise<Claim> {
+    throw new Error(OUTBOX_NEEDS_PRISMA);
+  }
+
+  async renewClaim(): Promise<boolean> {
     throw new Error(OUTBOX_NEEDS_PRISMA);
   }
 

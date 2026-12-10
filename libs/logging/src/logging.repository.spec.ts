@@ -14,6 +14,7 @@ describe('LoggingRepository', () => {
       create: jest.fn(),
       update: jest.fn(),
       claim: jest.fn(),
+      renewClaim: jest.fn(),
       findByContactInfo: jest.fn(),
       findByIdempotencyKey: jest.fn(),
     };
@@ -84,7 +85,9 @@ describe('LoggingRepository', () => {
 
   describe('claim', () => {
     it('returns the outcome of the repository claim', async () => {
-      (mockLoggingRepository.claim as jest.Mock).mockResolvedValue('held');
+      (mockLoggingRepository.claim as jest.Mock).mockResolvedValue({
+        outcome: 'held',
+      });
 
       await expect(
         repository.claim(
@@ -93,11 +96,22 @@ describe('LoggingRepository', () => {
           'event_processing',
           1000,
         ),
-      ).resolves.toBe('held');
+      ).resolves.toEqual({ outcome: 'held' });
       expect(mockLoggingRepository.claim).toHaveBeenCalledWith(
         1,
         { in: ['event_received'] },
         'event_processing',
+        1000,
+      );
+    });
+
+    it('passes on a renewal', async () => {
+      (mockLoggingRepository.renewClaim as jest.Mock).mockResolvedValue(true);
+
+      await expect(repository.renewClaim(1, 'token', 1000)).resolves.toBe(true);
+      expect(mockLoggingRepository.renewClaim).toHaveBeenCalledWith(
+        1,
+        'token',
         1000,
       );
     });

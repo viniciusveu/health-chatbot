@@ -1,18 +1,41 @@
 import type { RmqContext } from '@nestjs/microservices';
 import { queueOptionsFor } from '@app/shared/helpers';
 
-/** Unacked messages a consumer holds at a time */
-export const CONSUMER_PREFETCH = 10;
+/**
+ * How long a copy whose claim another consumer holds waits before it comes
+ * back. At least CLAIM_LEASE_MS (@app/logging), so the lease of a consumer
+ * that died has run out by then and the copy takes the message over.
+ */
+export const CLAIM_RETRY_DELAY_MS = 60 * 1000;
+/**
+ * Rounds a held copy makes before it is dead-lettered: about 15 minutes,
+ * longer than any handler runs (an LLM call with its retries takes up to
+ * about 10). A live consumer renews its claim, so until it finishes, its
+ * copies keep coming back as held.
+ */
+export const CLAIM_RETRY_MAX = 15;
 
-/** The part of amqplib's Channel that settles a delivery */
+/** What a delivery carries, as amqplib gives it */
+interface Delivery {
+  content: Buffer;
+  properties: { headers?: Record<string, any> } & Record<string, any>;
+}
+
+/** The part of amqplib's ConfirmChannel that settles and republishes */
 interface DeliveryChannel {
   ack(message: unknown): void;
   nack(message: unknown, allUpTo?: boolean, requeue?: boolean): void;
+  sendToQueue(
+    queue: string,
+    content: Buffer,
+    options: Record<string, any>,
+    confirmed: (error: unknown) => void,
+  ): boolean;
 }
 
 /**
  * Options for a service that consumes `queue` with manual acks. Each handler
- * settles its message with `ack` or `deadLetter`, so a message leaves the
+ * settles its message (ack, deadLetter, retryLater), so a message leaves the
  * queue only once it was handled: if the service dies first, RabbitMQ
  * delivers it again. With auto-ack (Nest's default) it was gone the moment
  * it arrived.
@@ -22,9 +45,14 @@ export function consumerOptions(queue: string): Record<string, any> {
     ...queueOptionsFor(queue),
     noAck: false,
     // A handler that throws gets its message dead-lettered, as deadLetter
-    // does, instead of leaving it unacked and holding a prefetch slot.
+    // does, instead of leaving it unacked.
     nackOnInternalError: true,
-    prefetchCount: CONSUMER_PREFETCH,
+    // No limit, as under auto-ack. A message that waits in the queue counts
+    // against its TTL (120 s) and one the consumer holds does not, so with a
+    // limit a backlog behind slow LLM calls would expire. Bounding it needs
+    // a longer TTL first, and RabbitMQ cannot change a queue's arguments in
+    // place.
+    prefetchCount: 0,
   };
 }
 
@@ -40,6 +68,66 @@ export function ack(context: RmqContext): void {
  */
 export function deadLetter(context: RmqContext): void {
   channelOf(context).nack(context.getMessage(), false, false);
+}
+
+/** Where a message waits before it goes back to `queue` (see retryLater) */
+export function retryQueueOf(queue: string): string {
+  return `${queue}.retry`;
+}
+
+/**
+ * Hands the message back to `queue` after CLAIM_RETRY_DELAY_MS: publishes it
+ * to `<queue>.retry`, whose expired messages the broker dead-letters into
+ * `queue`, then acks this delivery once the broker confirmed the publish.
+ * After CLAIM_RETRY_MAX rounds it dead-letters the message instead. Says
+ * whether the message will come back.
+ *
+ * Requeueing would not do: RabbitMQ delivers a requeued message again at
+ * once, long before the lease runs out.
+ */
+export async function retryLater(
+  context: RmqContext,
+  queue: string,
+): Promise<boolean> {
+  const message = context.getMessage() as Delivery;
+  if (retriesOf(message, queue) >= CLAIM_RETRY_MAX) {
+    deadLetter(context);
+    return false;
+  }
+
+  const channel = channelOf(context);
+  // Nest consumes on a confirm channel (amqp-connection-manager's default),
+  // so the callback runs once the broker has the copy. If it refuses it,
+  // this throws and Nest dead-letters the delivery: nothing is lost.
+  await new Promise<void>((resolve, reject) =>
+    channel.sendToQueue(
+      retryQueueOf(queue),
+      message.content,
+      {
+        ...message.properties,
+        // Per message, not on the queue: the delay can change without
+        // recreating the queue. The broker drops it when it dead-letters
+        // the message back.
+        expiration: String(CLAIM_RETRY_DELAY_MS),
+        persistent: true,
+      },
+      (error) => (error ? reject(error) : resolve()),
+    ),
+  );
+  channel.ack(message);
+  return true;
+}
+
+/** Rounds through `<queue>.retry` so far, as the broker counts them (x-death) */
+function retriesOf(message: Delivery, queue: string): number {
+  const deaths: { queue?: string; reason?: string; count?: number }[] =
+    message.properties.headers?.['x-death'] ?? [];
+  return deaths
+    .filter(
+      (death) =>
+        death.queue === retryQueueOf(queue) && death.reason === 'expired',
+    )
+    .reduce((rounds, death) => rounds + Number(death.count ?? 0), 0);
 }
 
 function channelOf(context: RmqContext): DeliveryChannel {
