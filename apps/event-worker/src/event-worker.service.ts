@@ -65,7 +65,16 @@ export class EventWorkerService {
     }
 
     try {
-      await this.queueClient.emit(event, { eventId, ...data });
+      // The fields chatbot-core reads, named one by one: the request body can
+      // carry others (an eventId of its own included), and they must not
+      // reach the queue.
+      const payload: EventDataDto = {
+        eventId,
+        event,
+        appointmentId: data.appointmentId,
+        patientId: data.patientId,
+      };
+      await this.queueClient.emit(event, payload);
     } catch (error) {
       await this.loggingService.eventFailed({
         id: eventId,
