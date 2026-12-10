@@ -6,6 +6,8 @@ import numpy as np
 
 from assistant.config import Settings, require_key
 
+EMBEDDING_TIMEOUT_SECONDS = 15
+
 
 class Embedder(Protocol):
     model_name: str
@@ -67,6 +69,9 @@ class OpenAIEmbedder:
                 dimensions=dimensions,
                 api_key=api_key,
                 check_embedding_ctx_length=False,
+                # The SDK default is 10 minutes; a question embeds one short text.
+                timeout=EMBEDDING_TIMEOUT_SECONDS,
+                max_retries=1,
             )
         self._client = client
 

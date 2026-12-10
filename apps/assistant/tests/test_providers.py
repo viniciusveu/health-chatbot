@@ -9,6 +9,25 @@ from assistant.agent.generator import GeneratedAnswer, LangChainAnswerGenerator
 from assistant.config import Settings
 from assistant.knowledge.embeddings import GeminiEmbedder, OpenAIEmbedder, make_embedder
 
+PROVIDER_VARIABLES = (
+    "CHAT_PROVIDER",
+    "CHAT_MODEL",
+    "EMBEDDING_PROVIDER",
+    "EMBEDDING_MODEL",
+    "EMBEDDING_DIMENSIONS",
+    "GOOGLE_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+)
+
+
+@pytest.fixture(autouse=True)
+def clean_environment(monkeypatch):
+    # Settings also reads the process environment, such as a developer's
+    # exported key or the variables of the assistant-worker container.
+    for name in PROVIDER_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+
 
 def settings(**env) -> Settings:
     return Settings(_env_file=None, ASSISTANT_DATABASE_URL="postgresql://x", **env)
@@ -32,9 +51,48 @@ def test_an_empty_value_means_unset():
 
 
 def test_a_model_left_over_from_another_provider_fails_at_startup():
-    message = re.escape("CHAT_MODEL=gemini-3.5-flash-lite is a gemini model")
+    message = re.escape("CHAT_MODEL=gemini-3.5-flash-lite belongs to gemini")
     with pytest.raises(ValidationError, match=message):
         settings(CHAT_PROVIDER="anthropic", CHAT_MODEL="gemini-3.5-flash-lite")
+
+
+@pytest.mark.parametrize(
+    ("env", "message"),
+    [
+        ({"CHAT_PROVIDER": "anthropic", "CHAT_MODEL": "o3"}, "CHAT_MODEL=o3 belongs to openai"),
+        (
+            {"EMBEDDING_MODEL": "text-embedding-3-small"},
+            "EMBEDDING_MODEL=text-embedding-3-small belongs to openai",
+        ),
+        (
+            {"EMBEDDING_PROVIDER": "openai", "EMBEDDING_MODEL": "models/gemini-embedding-001"},
+            "belongs to gemini",
+        ),
+    ],
+)
+def test_models_of_other_providers_are_recognized(env, message):
+    with pytest.raises(ValidationError, match=re.escape(message)):
+        settings(**env)
+
+
+def test_provider_names_are_lenient_like_in_chatbot_core():
+    assert settings(CHAT_PROVIDER=" Anthropic ").chat_provider == "anthropic"
+    assert settings(CHAT_PROVIDER="", EMBEDDING_PROVIDER=" ").chat_provider == "gemini"
+    assert settings(EMBEDDING_PROVIDER="").embedding_provider == "gemini"
+
+
+def test_embedding_sizes_the_model_cannot_produce_fail_at_startup():
+    with pytest.raises(ValidationError, match="out of range for text-embedding-3-small"):
+        settings(EMBEDDING_PROVIDER="openai", EMBEDDING_DIMENSIONS="3072")
+    with pytest.raises(ValidationError, match="has a fixed size"):
+        settings(EMBEDDING_PROVIDER="openai", EMBEDDING_MODEL="text-embedding-ada-002")
+
+    large = settings(
+        EMBEDDING_PROVIDER="openai",
+        EMBEDDING_MODEL="text-embedding-3-large",
+        EMBEDDING_DIMENSIONS="3072",
+    )
+    assert large.embedding_dimensions == 3072
 
 
 def test_anthropic_has_no_embeddings():
@@ -77,6 +135,18 @@ def test_claude_uses_native_structured_outputs_and_refusal_fallbacks(recorded):
     assert llm.kwargs["betas"] == ["server-side-fallback-2026-07-01"]
     assert llm.kwargs["model_kwargs"] == {"fallbacks": "default"}
     assert "temperature" not in llm.kwargs
+    assert llm.kwargs["effort"] == "low"
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "openai"])
+def test_one_slow_answer_cannot_expire_the_questions_behind_it(recorded, provider):
+    generator_module.make_answer_generator(
+        settings(CHAT_PROVIDER=provider, ANTHROPIC_API_KEY="sk-test", OPENAI_API_KEY="sk-test")
+    )
+
+    [llm] = recorded
+    attempts = llm.kwargs["max_retries"] + 1
+    assert attempts * llm.kwargs["timeout"] < 120  # assistant_queue TTL, in seconds
 
 
 def test_openai_does_not_store_questions(recorded):
@@ -88,6 +158,7 @@ def test_openai_does_not_store_questions(recorded):
     assert llm.kwargs["model"] == "gpt-6.2-astra"
     assert llm.kwargs["store"] is False
     assert llm.kwargs["use_responses_api"] is True
+    assert llm.kwargs["reasoning_effort"] == "low"
     assert llm.method == "json_schema"
 
 

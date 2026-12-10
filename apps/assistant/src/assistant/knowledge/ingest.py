@@ -11,10 +11,8 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from psycopg.errors import UndefinedTable
-
 from assistant.config import Settings
-from assistant.knowledge.chunking import Chunk, KnowledgeBaseError, load_knowledge_base
+from assistant.knowledge.chunking import Chunk, load_knowledge_base
 from assistant.knowledge.embeddings import Embedder, make_embedder
 from assistant.knowledge.store import KnowledgeStore
 
@@ -74,29 +72,33 @@ def ingest(chunks: list[Chunk], store: KnowledgeStore, embedder: Embedder) -> In
 
 def index_problem(chunks: list[Chunk], store: KnowledgeStore, embedder: Embedder) -> str | None:
     """Why the stored index does not match the knowledge base and the embedding
-    model, or None when it does. Makes no API call.
+    model, with the command that fixes it, or None when it matches. Makes no
+    API call.
 
     With providers switchable in .env, the likely mistake is changing
     EMBEDDING_PROVIDER without ingesting again: questions are then embedded in
     another vector space, every score is low and every question is handed off.
     """
-    try:
-        stored = store.fingerprints()
-    except UndefinedTable:
-        stored = {}
+    dimensions = store.stored_dimensions()
+    if dimensions is not None and dimensions != embedder.dimensions:
+        return (
+            f"it holds {dimensions}-dimension vectors but EMBEDDING_DIMENSIONS="
+            f"{embedder.dimensions}. Run assistant-ingest --rebuild"
+        )
+    stored = store.fingerprints() if dimensions is not None else {}
     if not stored:
-        return "the knowledge base was never ingested"
+        return "the knowledge base was never ingested. Run assistant-ingest"
 
     plan = plan_ingestion(chunks, stored, embedder.model_name, embedder.dimensions)
     if not plan.unchanged:
         return (
-            f"no stored section was embedded with {embedder.model_name} "
-            f"at {embedder.dimensions} dimensions"
+            f"no stored section matches {embedder.model_name}: the embedding model changed, "
+            "or every section did. Run assistant-ingest"
         )
     if plan.to_embed or plan.to_delete:
         return (
             f"{len(plan.to_embed)} new or changed and {len(plan.to_delete)} removed "
-            "sections since the last ingestion"
+            "sections since the last ingestion. Run assistant-ingest"
         )
     return None
 
@@ -104,15 +106,21 @@ def index_problem(chunks: list[Chunk], store: KnowledgeStore, embedder: Embedder
 def warn_if_index_stale(
     knowledge_base_dir: Path, store: KnowledgeStore, embedder: Embedder
 ) -> None:
-    """Logs a warning at startup instead of letting answers degrade silently."""
+    """Logs a warning at startup instead of letting answers degrade silently.
+    Never raises: the index may still be good enough to answer."""
     try:
-        chunks = load_knowledge_base(knowledge_base_dir)
-    except (OSError, KnowledgeBaseError) as error:
+        problem = index_problem(load_knowledge_base(knowledge_base_dir), store, embedder)
+    except Exception as error:  # an advisory check must not stop the caller
         logger.warning("Could not check the knowledge index: %s", error)
         return
-    problem = index_problem(chunks, store, embedder)
     if problem:
-        logger.warning("Knowledge index out of date: %s. Run assistant-ingest.", problem)
+        # The worker compares with its own copy of knowledge-base/, which in
+        # Docker is the one baked into the image.
+        logger.warning(
+            "Knowledge index out of date: %s from the current knowledge-base/ "
+            "(with Docker, rebuild the image first).",
+            problem,
+        )
 
 
 def main() -> None:

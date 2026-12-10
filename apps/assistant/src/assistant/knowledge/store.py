@@ -72,6 +72,16 @@ class KnowledgeStore:
                 )
             )
 
+    def stored_dimensions(self) -> int | None:
+        """Size of the vector column, or None before the first ingestion."""
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                "SELECT atttypmod FROM pg_attribute "
+                "WHERE attrelid = to_regclass(%s) AND attname = 'embedding'",
+                (TABLE,),
+            ).fetchone()
+        return row[0] if row else None
+
     def fingerprints(self) -> dict[str, str]:
         with self._pool.connection() as conn:
             rows = conn.execute(

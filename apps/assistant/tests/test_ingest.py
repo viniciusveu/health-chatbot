@@ -85,7 +85,7 @@ def test_an_empty_index_was_never_ingested():
     chunks = chunk_markdown(DOC, "agendamento.md")
 
     assert index_problem(chunks, InMemoryStore(), FakeEmbedder()) == (
-        "the knowledge base was never ingested"
+        "the knowledge base was never ingested. Run assistant-ingest"
     )
 
 
@@ -96,7 +96,7 @@ def test_switching_the_embedding_provider_without_ingesting_is_reported():
 
     problem = index_problem(chunks, store, FakeEmbedder(model_name="text-embedding-3-small"))
 
-    assert problem == "no stored section was embedded with text-embedding-3-small at 64 dimensions"
+    assert problem.startswith("no stored section matches text-embedding-3-small")
 
 
 def test_sections_edited_since_the_last_ingestion_are_reported():
@@ -106,7 +106,19 @@ def test_sections_edited_since_the_last_ingestion_are_reported():
 
     problem = index_problem(chunk_markdown(edited, "agendamento.md"), store, embedder)
 
-    assert problem == "1 new or changed and 0 removed sections since the last ingestion"
+    assert problem == (
+        "1 new or changed and 0 removed sections since the last ingestion. Run assistant-ingest"
+    )
+
+
+def test_a_new_embedding_size_needs_a_rebuild():
+    store = InMemoryStore()
+    chunks = chunk_markdown(DOC, "agendamento.md")
+    ingest(chunks, store, FakeEmbedder(dimensions=64))
+
+    problem = index_problem(chunks, store, FakeEmbedder(dimensions=128))
+
+    assert problem.endswith("EMBEDDING_DIMENSIONS=128. Run assistant-ingest --rebuild")
 
 
 def test_a_stale_index_is_logged_as_a_warning(tmp_path, caplog):
@@ -115,10 +127,19 @@ def test_a_stale_index_is_logged_as_a_warning(tmp_path, caplog):
     with caplog.at_level(logging.WARNING):
         warn_if_index_stale(tmp_path, InMemoryStore(), FakeEmbedder())
 
-    assert "never ingested. Run assistant-ingest." in caplog.text
+    assert "never ingested. Run assistant-ingest from the current knowledge-base/" in caplog.text
 
 
 def test_a_missing_knowledge_base_does_not_stop_the_caller(tmp_path, caplog):
+    with caplog.at_level(logging.WARNING):
+        warn_if_index_stale(tmp_path, InMemoryStore(), FakeEmbedder())
+
+    assert "Could not check the knowledge index" in caplog.text
+
+
+def test_an_unreadable_document_does_not_stop_the_caller(tmp_path, caplog):
+    (tmp_path / "agendamento.md").write_bytes(DOC.encode("cp1252"))  # "não" is not UTF-8
+
     with caplog.at_level(logging.WARNING):
         warn_if_index_stale(tmp_path, InMemoryStore(), FakeEmbedder())
 

@@ -9,8 +9,15 @@ from pydantic import BaseModel, Field
 from assistant.config import Settings, require_key
 from assistant.knowledge.store import SearchResult
 
-REQUEST_TIMEOUT_SECONDS = 180
-"""Generous on purpose: a timeout is retried, and every attempt is billed."""
+# Questions wait at most 120 s in assistant_queue and the worker answers one at
+# a time, so a slow answer must not make the questions behind it expire. Two
+# attempts of 40 s stay under that.
+REQUEST_TIMEOUT_SECONDS = 40
+MAX_RETRIES = 1
+REASONING_EFFORT = "low"
+"""Answers are three sentences from sections the model is given, so low effort
+keeps WhatsApp latency down. Measure with `assistant-eval --agent` before
+raising it."""
 
 
 class GeneratedAnswer(BaseModel):
@@ -85,8 +92,12 @@ def make_answer_generator(settings: Settings) -> LangChainAnswerGenerator:
             ),
             max_tokens=16_000,
             timeout=REQUEST_TIMEOUT_SECONDS,
+            max_retries=MAX_RETRIES,
+            effort=REASONING_EFFORT,
             # If a safety classifier declines, the API retries on a fallback
-            # model inside the same call.
+            # model inside the same call. Without streaming, the response
+            # leaves out the declined partial output, so the parser only sees
+            # the fallback model's JSON.
             betas=["server-side-fallback-2026-07-01"],
             model_kwargs={"fallbacks": "default"},
         )
@@ -106,10 +117,18 @@ def make_answer_generator(settings: Settings) -> LangChainAnswerGenerator:
             # Questions may hold health data; nothing here reads them back.
             store=False,
             timeout=REQUEST_TIMEOUT_SECONDS,
+            max_retries=MAX_RETRIES,
+            reasoning_effort=REASONING_EFFORT,
         )
         return LangChainAnswerGenerator(llm, method="json_schema")
 
     from langchain_google_genai import ChatGoogleGenerativeAI
 
-    llm = ChatGoogleGenerativeAI(model=model, temperature=0, google_api_key=settings.google_api_key)
+    llm = ChatGoogleGenerativeAI(
+        model=model,
+        temperature=0,
+        google_api_key=settings.google_api_key,
+        timeout=REQUEST_TIMEOUT_SECONDS,
+        max_retries=MAX_RETRIES,
+    )
     return LangChainAnswerGenerator(llm)

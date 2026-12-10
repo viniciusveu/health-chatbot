@@ -175,6 +175,15 @@ async def run(settings: Settings, stop: asyncio.Event) -> None:
         store = KnowledgeStore(pool, settings.embedding_dimensions)
         interactions = InteractionStore(pool)
         interactions.ensure_schema()
+        logger.info(
+            "answers: %s %s; embeddings: %s %s (%d dims); handoff below %.2f similarity",
+            settings.chat_provider,
+            settings.resolved_chat_model,
+            settings.embedding_provider,
+            embedder.model_name,
+            embedder.dimensions,
+            settings.handoff_score_threshold,
+        )
         warn_if_index_stale(settings.knowledge_base_dir, store, embedder)
         graph = build_graph(
             retrieve=lambda q: store.search(embedder.embed_query(q), settings.retrieval_top_k),

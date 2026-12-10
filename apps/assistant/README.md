@@ -122,13 +122,19 @@ flowchart TD
 - **Provider details.** Claude requests opt in to server-side fallbacks: if a safety
   classifier declines, the API retries on a fallback model within the same call. OpenAI
   requests use the Responses API with `store: false`, because questions may contain health
-  data.
+  data. Reasoning effort is `low` for both: the answer is three sentences from sections the
+  model is given.
+- **A slow answer cannot starve the queue.** The worker answers one question at a time and
+  questions expire after 120 s in the queue, so each chat call gets a 40 s timeout and one
+  retry, whatever the provider.
 - **Changing embeddings means ingesting again.** Vectors from two models are not comparable:
-  questions would score low against every section and all be handed off. The worker,
-  `assistant-ask` and `assistant-eval` compare the stored fingerprints with the knowledge base
-  and the current model at startup, without an API call, and log a warning when they differ.
-  Run `assistant-ingest` (with `--rebuild` if `EMBEDDING_DIMENSIONS` changed), then
-  `assistant-eval` again: a threshold calibrated for one model does not carry over.
+  questions would score low against every section and all be handed off. At startup, without
+  an API call, the worker, `assistant-ask` and `assistant-eval` compare the stored vector size
+  and fingerprints with `EMBEDDING_DIMENSIONS`, the knowledge base and the current model. When
+  they differ, they log a warning with the command to run: `assistant-ingest`, or
+  `assistant-ingest --rebuild` for a new size. Then run `assistant-eval` again, because a
+  threshold calibrated for one model does not carry over. The worker logs its providers,
+  models and threshold when it starts.
 
 ## Running
 

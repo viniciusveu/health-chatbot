@@ -1,7 +1,8 @@
+import re
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -19,9 +20,19 @@ DEFAULT_EMBEDDING_MODELS: dict[str, str] = {
     "gemini": "gemini-embedding-001",
     "openai": "text-embedding-3-small",
 }
-# Model name prefixes that clearly belong to one provider, to catch a model
-# left over in .env after switching providers.
-_MODEL_PREFIXES = {"gemini": "gemini", "anthropic": "claude", "openai": "gpt"}
+# Model names that clearly belong to one provider, to catch a model left over
+# in .env after switching providers.
+_MODEL_PATTERNS = {
+    "gemini": re.compile(r"(models/)?gemini-", re.IGNORECASE),
+    "anthropic": re.compile(r"claude-", re.IGNORECASE),
+    "openai": re.compile(r"(gpt-|chatgpt-|o\d|text-embedding-(3|ada))", re.IGNORECASE),
+}
+# Largest EMBEDDING_DIMENSIONS each known embedding model accepts.
+_MAX_EMBEDDING_DIMENSIONS = {
+    "gemini-embedding-001": 3072,
+    "text-embedding-3-small": 1536,
+    "text-embedding-3-large": 3072,
+}
 
 
 class Settings(BaseSettings):
@@ -68,12 +79,23 @@ class Settings(BaseSettings):
             return None
         return value
 
+    @field_validator("chat_provider", "embedding_provider", mode="before")
+    @classmethod
+    def _normalize_provider(cls, value: object, info: ValidationInfo) -> object:
+        # Same leniency as LLM_PROVIDER in chatbot-core, which reads this .env too.
+        if isinstance(value, str):
+            value = value.strip().lower()
+            if not value:
+                return cls.model_fields[info.field_name].default
+        return value
+
     @model_validator(mode="after")
     def _models_match_providers(self) -> "Settings":
         _check_model("CHAT_MODEL", self.chat_model, "CHAT_PROVIDER", self.chat_provider)
         _check_model(
             "EMBEDDING_MODEL", self.embedding_model, "EMBEDDING_PROVIDER", self.embedding_provider
         )
+        _check_dimensions(self.resolved_embedding_model, self.embedding_dimensions)
         return self
 
     @property
@@ -88,12 +110,26 @@ class Settings(BaseSettings):
 def _check_model(model_key: str, model: str | None, provider_key: str, provider: str) -> None:
     if not model:
         return
-    for other, prefix in _MODEL_PREFIXES.items():
-        if other != provider and model.lower().startswith(prefix):
+    for other, pattern in _MODEL_PATTERNS.items():
+        if other != provider and pattern.match(model):
             raise ValueError(
-                f"{model_key}={model} is a {other} model, but {provider_key}={provider}. "
+                f"{model_key}={model} belongs to {other}, but {provider_key}={provider}. "
                 f"Change {model_key} or leave it unset for the {provider} default."
             )
+
+
+def _check_dimensions(model: str, dimensions: int) -> None:
+    if model.lower().startswith("text-embedding-ada"):
+        # The OpenAI API rejects `dimensions` for this model.
+        raise ValueError(
+            f"EMBEDDING_MODEL={model} has a fixed size. Use text-embedding-3-small or "
+            "text-embedding-3-large, which accept EMBEDDING_DIMENSIONS."
+        )
+    maximum = _MAX_EMBEDDING_DIMENSIONS.get(model)
+    if maximum and not 1 <= dimensions <= maximum:
+        raise ValueError(
+            f"EMBEDDING_DIMENSIONS={dimensions} is out of range for {model} (1 to {maximum})"
+        )
 
 
 def require_key(value: str | None, key: str, provider_key: str, provider: str) -> str:

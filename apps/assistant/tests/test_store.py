@@ -80,10 +80,12 @@ def test_ingested_chunks_are_visible_to_other_connections(store):
         other.close()
 
 
-def test_a_missing_table_reads_as_never_ingested(store):
+def test_the_stored_vector_size_comes_from_the_table(store):
+    assert store.stored_dimensions() == FakeEmbedder().dimensions
+
     with store._pool.connection() as conn:
         conn.execute(sql.SQL("DROP TABLE {}").format(sql.Identifier(TABLE)))
 
+    assert store.stored_dimensions() is None
     problem = index_problem(chunk_markdown(DOC, "clinica.md"), store, FakeEmbedder())
-
-    assert problem == "the knowledge base was never ingested"
+    assert problem == "the knowledge base was never ingested. Run assistant-ingest"
