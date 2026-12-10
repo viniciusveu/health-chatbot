@@ -32,7 +32,7 @@ flowchart LR
 
     MQ{{RabbitMQ}}
     DB[(PostgreSQL<br/>+ pgvector)]
-    LLM[LLM API<br/>Gemini by default]
+    LLM[LLM API<br/>Gemini, Claude or OpenAI]
 
     HS -- "deal stage webhook (signed)" --> EW
     EW -- chatbot_queue --> MQ
@@ -117,9 +117,11 @@ sequenceDiagram
 
 **AI**
 - chatbot-core depends on a `TextGenerator` port, not on a vendor SDK. `LLM_PROVIDER` picks
-  the adapter at startup (Gemini, or a fake for tests), and a missing key fails at boot
-  instead of at the first patient message. Rate limits, 5xx and timeouts are retried with
-  backoff.
+  the adapter at startup: Gemini (REST), Claude (Anthropic SDK, with server-side refusal
+  fallbacks), OpenAI (Responses API, nothing stored) or a fake for tests. A missing key, an
+  unknown provider or a misspelled effort level fails at boot instead of at the first patient
+  message. Rate limits, 5xx and timeouts are retried with backoff, and a reply cut off by the
+  token limit is never sent.
 - RAG over Markdown documents. Each section is a chunk, embedded with `gemini-embedding-001`
   at 768 dimensions and stored in pgvector with an HNSW index.
 - A LangGraph state machine applies deterministic emergency guardrails (SAMU 192) before any
