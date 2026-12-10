@@ -16,6 +16,21 @@ services:
     networks:
       - chatbot_net
 
+  postgres:
+    container_name: postgres
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=health_chatbot
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - chatbot_net
+
   chatbot-core:
     container_name: chatbot-core
     build:
@@ -61,6 +76,30 @@ services:
       - .:/usr/src/app
     depends_on:
       - rabbitmq
+
+  assistant-worker:
+    container_name: assistant-worker
+    build:
+      context: .
+      dockerfile: ./apps/assistant/Dockerfile
+    restart: unless-stopped # retries until RabbitMQ and PostgreSQL accept connections
+    environment:
+      - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672
+      - ASSISTANT_DATABASE_URL=postgresql://postgres:postgres@postgres:5432/health_chatbot
+      - GOOGLE_API_KEY=${GOOGLE_API_KEY:-}
+      - CHAT_MODEL=${CHAT_MODEL:-gemini-3.5-flash-lite}
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-gemini-embedding-001}
+      - EMBEDDING_DIMENSIONS=${EMBEDDING_DIMENSIONS:-768}
+      - RETRIEVAL_TOP_K=${RETRIEVAL_TOP_K:-4}
+      - HANDOFF_SCORE_THRESHOLD=${HANDOFF_SCORE_THRESHOLD:-0.6}
+    networks:
+      - chatbot_net
+    depends_on:
+      - rabbitmq
+      - postgres
+
+volumes:
+  postgres_data:
 
 networks:
   chatbot_net:

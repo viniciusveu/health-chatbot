@@ -16,6 +16,7 @@ import { GetAppointmentFeedbackUseCase } from './application/use-cases/get-appoi
 import { FeedbackRepository } from './infrastructure/repositories/feedback.repository';
 import { ClientsModule, Transport } from '@nestjs/microservices';
 import { generateQueueOptions } from '@app/shared/helpers';
+import { AssistantGateway } from './infrastructure/providers/assistant.gateway';
 import { IntegrationsGateway } from './infrastructure/providers/integrations.gateway';
 
 const USE_CASES = [
@@ -35,6 +36,11 @@ const USE_CASES = [
     QueueModule.register(QueuesEnum.MESSAGE_WORKER),
     ClientsModule.register([
       {
+        name: QueueClientsEnum.ASSISTANT,
+        transport: Transport.RMQ,
+        options: generateQueueOptions(QueuesEnum.ASSISTANT),
+      },
+      {
         name: QueueClientsEnum.INTEGRATIONS,
         transport: Transport.RMQ,
         options: generateQueueOptions(QueuesEnum.INTEGRATIONS),
@@ -46,6 +52,7 @@ const USE_CASES = [
   controllers: [ChatbotController],
   providers: [
     GenAIApi,
+    AssistantGateway,
     IntegrationsGateway,
     AppointmentRepository,
     FeedbackRepository,
