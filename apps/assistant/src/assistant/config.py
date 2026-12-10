@@ -18,3 +18,10 @@ class Settings(BaseSettings):
     knowledge_base_dir: Path = Field(
         default=REPO_ROOT / "knowledge-base", alias="KNOWLEDGE_BASE_DIR"
     )
+    chat_model: str = Field(default="gemini-3.5-flash-lite", alias="CHAT_MODEL")
+    retrieval_top_k: int = Field(default=4, alias="RETRIEVAL_TOP_K")
+    handoff_score_threshold: float = Field(
+        default=0.6,
+        alias="HANDOFF_SCORE_THRESHOLD",
+        description="Below this similarity the assistant hands off. Calibrate with assistant-eval.",
+    )
