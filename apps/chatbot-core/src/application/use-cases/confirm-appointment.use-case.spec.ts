@@ -3,10 +3,14 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { ConfirmAppointmentUseCase } from './confirm-appointment.use-case'; // Import the target use case
 import { AppointmentRepository } from '../../infrastructure/repositories/appointment.repository';
 import { LoggingService } from '@app/logging';
-import { QueueClient } from '@app/queue';
+import { OutboxRelay } from '@app/outbox';
 import { TextGenerator } from '../ports/text-generator.port';
 import { EventDataDto, MessageDataDto } from '@app/shared/dtos';
-import { ContextOptions, InternalContextOptions } from '@app/shared/enums'; // Assuming ContextOptions might be used in EventDataDto
+import {
+  ContextOptions,
+  InternalContextOptions,
+  QueuesEnum,
+} from '@app/shared/enums'; // Assuming ContextOptions might be used in EventDataDto
 
 // Mock dependencies (same structure as before)
 const mockAppointmentRepository = {
@@ -17,8 +21,8 @@ const mockLoggingService = {
   eventProcessed: jest.fn(),
 };
 
-const mockQueueClient = {
-  emit: jest.fn(),
+const mockOutboxRelay = {
+  nudge: jest.fn(),
 };
 
 const mockGenerativeAI = {
@@ -51,8 +55,8 @@ describe('ConfirmAppointmentUseCase', () => {
           useValue: mockLoggingService,
         },
         {
-          provide: QueueClient,
-          useValue: mockQueueClient,
+          provide: OutboxRelay,
+          useValue: mockOutboxRelay,
         },
         {
           provide: TextGenerator,
@@ -130,26 +134,34 @@ describe('ConfirmAppointmentUseCase', () => {
 
       // 3. Check logging call (success)
       expect(mockLoggingService.eventProcessed).toHaveBeenCalledTimes(1);
-      expect(mockLoggingService.eventProcessed).toHaveBeenCalledWith({
-        id: eventData.eventId,
-        contactInfo: mockAppointment.Patient.phone,
-        msgContent: generatedConfirmationMessage, // Check for the confirmation message
-      });
+      expect(mockLoggingService.eventProcessed).toHaveBeenCalledWith(
+        {
+          id: eventData.eventId,
+          contactInfo: mockAppointment.Patient.phone,
+          msgContent: generatedConfirmationMessage, // Check for the confirmation message
+        },
+        expect.any(Function),
+      );
       expect(mockLoggingService.eventProcessed).not.toHaveBeenCalledWith(
         expect.objectContaining({ msgError: expect.any(String) }),
       );
 
-      // 4. Check queue emit call
-      expect(mockQueueClient.emit).toHaveBeenCalledTimes(1);
-      const expectedMessageData = new MessageDataDto(
-        generatedConfirmationMessage,
-        mockAppointment.Patient.phone,
-        eventData.eventId,
-      );
-      expect(mockQueueClient.emit).toHaveBeenCalledWith(
-        InternalContextOptions.SEND_MESSAGE,
-        expectedMessageData,
-      );
+      // 4. The WhatsApp to send is saved with the outcome (outbox)
+      const outbox = mockLoggingService.eventProcessed.mock.calls[0][1];
+      expect(outbox(eventData.eventId)).toEqual([
+        {
+          queue: QueuesEnum.MESSAGE_WORKER,
+          pattern: InternalContextOptions.SEND_MESSAGE,
+          payload: {
+            ...new MessageDataDto(
+              generatedConfirmationMessage,
+              mockAppointment.Patient.phone,
+              eventData.eventId,
+            ),
+          },
+        },
+      ]);
+      expect(mockOutboxRelay.nudge).toHaveBeenCalledTimes(1);
 
       // 5. Check nothing was logged as an error
       expect(errorLogSpy).not.toHaveBeenCalled();
@@ -180,7 +192,7 @@ describe('ConfirmAppointmentUseCase', () => {
         msgError: expect.stringContaining('Agendamento não encontrado.'),
       });
       expect(mockGenerativeAI.generateContent).not.toHaveBeenCalled();
-      expect(mockQueueClient.emit).not.toHaveBeenCalled();
+      expect(mockOutboxRelay.nudge).not.toHaveBeenCalled();
       expect(mockLoggingService.eventProcessed).not.toHaveBeenCalledWith(
         expect.objectContaining({ msgContent: expect.any(String) }),
       );
@@ -213,7 +225,7 @@ describe('ConfirmAppointmentUseCase', () => {
         id: eventData.eventId,
         msgError: `${genAiError}`,
       });
-      expect(mockQueueClient.emit).not.toHaveBeenCalled();
+      expect(mockOutboxRelay.nudge).not.toHaveBeenCalled();
       expect(mockLoggingService.eventProcessed).not.toHaveBeenCalledWith(
         expect.objectContaining({ msgContent: expect.any(String) }),
       );
@@ -249,43 +261,7 @@ describe('ConfirmAppointmentUseCase', () => {
         id: eventData.eventId,
         msgError: `${loggingError}`,
       });
-      expect(mockQueueClient.emit).not.toHaveBeenCalled();
-    });
-
-    it('should log error if queueClient.emit fails', async () => {
-      // Arrange
-      const emitError = new Error('Queue Emit Confirmation Error');
-      mockAppointmentRepository.getAppointmentById.mockResolvedValueOnce(
-        mockAppointment,
-      );
-      mockGenerativeAI.generateContent.mockResolvedValueOnce(
-        generatedConfirmationMessage,
-      );
-      mockLoggingService.eventProcessed.mockResolvedValueOnce(undefined); // First log succeeds
-      mockQueueClient.emit.mockImplementationOnce(() => {
-        throw emitError;
-      });
-
-      // Act
-      await useCase.execute(eventData);
-
-      // Assert
-      expect(
-        mockAppointmentRepository.getAppointmentById,
-      ).toHaveBeenCalledTimes(1);
-      expect(mockGenerativeAI.generateContent).toHaveBeenCalledTimes(1);
-      expect(mockLoggingService.eventProcessed).toHaveBeenCalledTimes(2); // Success + Error
-      expect(mockQueueClient.emit).toHaveBeenCalledTimes(1); // Called before throwing
-      expect(errorLogSpy).toHaveBeenCalledTimes(1);
-      expect(errorLogSpy).toHaveBeenCalledWith(
-        `Event ${eventData.eventId} failed (Error)`,
-        expect.stringContaining('at '),
-      );
-      expect(loggedText()).not.toContain(emitError.message);
-      expect(mockLoggingService.eventProcessed).toHaveBeenNthCalledWith(2, {
-        id: eventData.eventId,
-        msgError: `${emitError}`,
-      });
+      expect(mockOutboxRelay.nudge).not.toHaveBeenCalled();
     });
   });
 });

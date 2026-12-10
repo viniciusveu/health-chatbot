@@ -2,8 +2,12 @@ import { LogDto } from '@app/shared/dtos';
 import type {
   LoggingRepositoryInterface,
   OutboxFor,
+  StatusCondition,
 } from './logging.repository.interface';
 import { PrismaService } from '@app/database/prisma.service';
+import type { Prisma } from '../../generated/prisma/client';
+
+type Transaction = Prisma.TransactionClient;
 
 export class LoggingRepositoryPrisma implements LoggingRepositoryInterface {
   constructor(private readonly prisma: PrismaService) {}
@@ -17,25 +21,24 @@ export class LoggingRepositoryPrisma implements LoggingRepositoryInterface {
     // The log row and its messages are saved together or not at all.
     return this.prisma.$transaction(async (tx) => {
       const logCreated = await tx.messageLog.create({ data });
-      const messages = outbox(logCreated.id);
-      if (messages.length > 0) {
-        await tx.outboxMessage.createMany({
-          data: messages.map(({ queue, pattern, payload }) => ({
-            queue,
-            pattern,
-            payload: payload as object,
-          })),
-        });
-      }
+      await saveOutbox(tx, outbox(logCreated.id));
       return logCreated.id;
     });
   }
 
-  async update(id: number, data: any): Promise<void> {
-    await this.prisma.messageLog.update({ data, where: { id } });
+  async update(id: number, data: any, outbox?: OutboxFor): Promise<void> {
+    if (!outbox) {
+      await this.prisma.messageLog.update({ data, where: { id } });
+      return;
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.messageLog.update({ data, where: { id } });
+      await saveOutbox(tx, outbox(id));
+    });
   }
 
-  async updateIfStatus(id: number, status: string, data: any) {
+  async updateIfStatus(id: number, status: StatusCondition, data: any) {
     // updateMany ignores an undefined filter, which would update every row
     // in that status.
     if (!Number.isInteger(id)) {
@@ -51,6 +54,8 @@ export class LoggingRepositoryPrisma implements LoggingRepositoryInterface {
   async findByContactInfo(contactInfo: string): Promise<LogDto[]> {
     const logs = await this.prisma.messageLog.findMany({
       where: { contactInfo, msgError: null },
+      // Callers take the last row as the latest one, so the order matters.
+      orderBy: { id: 'asc' },
     });
     return logs as LogDto[];
   }
@@ -61,4 +66,20 @@ export class LoggingRepositoryPrisma implements LoggingRepositoryInterface {
     });
     return log as LogDto | null;
   }
+}
+
+async function saveOutbox(
+  tx: Transaction,
+  messages: ReturnType<OutboxFor>,
+): Promise<void> {
+  if (messages.length === 0) {
+    return;
+  }
+  await tx.outboxMessage.createMany({
+    data: messages.map(({ queue, pattern, payload }) => ({
+      queue,
+      pattern,
+      payload: payload as object,
+    })),
+  });
 }

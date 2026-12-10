@@ -22,19 +22,21 @@ export class ChatbotController {
 
   @EventPattern(InternalContextOptions.MESSAGE_RECEIVED)
   async messageReceived(@Payload() message: ReceivedMessageDto): Promise<void> {
-    await this.messageReceivedUseCase.execute(message);
+    if (await this.claim(message.eventId, 'message')) {
+      await this.messageReceivedUseCase.execute(message);
+    }
   }
 
   @EventPattern(ContextOptions.APPOINTMENT_CREATED)
   async appointmentCreated(@Payload() message: EventDataDto): Promise<void> {
-    if (await this.claim(message)) {
+    if (await this.claim(message.eventId)) {
       await this.appointmentCreatedUseCase.execute(message);
     }
   }
 
   @EventPattern(ContextOptions.CONFIRM_APPOINTMENT)
   async confirmAppointment(@Payload() message: EventDataDto): Promise<void> {
-    if (await this.claim(message)) {
+    if (await this.claim(message.eventId)) {
       await this.confirmAppointmentUseCase.execute(message);
     }
   }
@@ -43,22 +45,28 @@ export class ChatbotController {
   async getAppointmentFeedback(
     @Payload() message: EventDataDto,
   ): Promise<void> {
-    if (await this.claim(message)) {
+    if (await this.claim(message.eventId)) {
       await this.getAppointmentFeedbackUseCase.execute(message);
     }
   }
 
   /**
-   * Events come from the outbox, which delivers at least once. Only the
-   * first copy of an event is handled, so a patient never gets the same
-   * WhatsApp twice.
+   * Events and patients' messages come from the outbox, which delivers at
+   * least once. Only the first copy is handled, so a patient never gets the
+   * same WhatsApp twice.
    */
-  private async claim({ eventId }: EventDataDto): Promise<boolean> {
+  private async claim(
+    eventId: number | undefined,
+    kind: 'event' | 'message' = 'event',
+  ): Promise<boolean> {
     if (!Number.isInteger(eventId)) {
-      this.logger.warn('Event without a valid eventId, skipped');
+      this.logger.warn(`A ${kind} without a valid eventId, skipped`);
       return false;
     }
-    const claimed = await this.loggingService.claimEvent(eventId);
+    const claimed =
+      kind === 'message'
+        ? await this.loggingService.claimMessage(eventId)
+        : await this.loggingService.claimEvent(eventId);
     if (!claimed) {
       this.logger.warn(`Event ${eventId} was already handled, copy skipped`);
     }

@@ -1,13 +1,15 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { QueueClient } from '@app/queue';
-import { LoggingService } from '@app/logging';
 import {
-  AppointmentStatus,
-  ContextOptions,
-  InternalContextOptions,
-} from '@app/shared/enums';
+  assistantQuestion,
+  feedbackReceived,
+  OutboxRelay,
+  sendMessage,
+} from '@app/outbox';
+import { LoggingService } from '@app/logging';
+import { AppointmentStatus, ContextOptions } from '@app/shared/enums';
 import { describeError, stackFrames } from '@app/shared/helpers';
 import {
+  type FeedbackReceivedDto,
   LogDto,
   MessageDataDto,
   type ReceivedMessageDto,
@@ -16,8 +18,6 @@ import { FeedbackRepository } from '../../infrastructure/repositories/feedback.r
 import { FeedbackType } from '@app/shared/enums/feedback-type.enum';
 import type { Feedback } from '@app/database';
 import { AppointmentRepository } from '../../infrastructure/repositories/appointment.repository';
-import { IntegrationsGateway } from '../../infrastructure/providers/integrations.gateway';
-import { AssistantGateway } from '../../infrastructure/providers/assistant.gateway';
 
 export const CONFIRMATION_FOLLOW_UP =
   'Para confirmar sua consulta, responda sim ou não.';
@@ -27,8 +27,20 @@ export const CONFIRMATION_FOLLOW_UP =
  * to something the bot asked, or hand it to the AI assistant.
  */
 type Decision =
-  | { kind: 'reply'; contextType: ContextOptions; message: string }
+  | {
+      kind: 'reply';
+      contextType: ContextOptions;
+      message: string;
+      /** A rating to pass on to the CRM */
+      feedback?: FeedbackReceivedDto;
+    }
   | { kind: 'assistant'; followUp?: string };
+
+/** The answer to a rating, and the rating itself when it was valid */
+export interface FeedbackResponse {
+  message: string;
+  feedback?: FeedbackReceivedDto;
+}
 
 /** Lowercase words without accents or punctuation: "Não!" -> ["nao"]. */
 export function words(text: string): string[] {
@@ -110,9 +122,7 @@ export class MessageReceivedUseCase {
     private readonly appointmentRepository: AppointmentRepository,
     private readonly feedbackRepository: FeedbackRepository,
     private readonly loggingService: LoggingService,
-    private readonly queueClient: QueueClient,
-    private readonly integrationsGateway: IntegrationsGateway,
-    private readonly assistantGateway: AssistantGateway,
+    private readonly outboxRelay: OutboxRelay,
   ) {}
 
   async execute(data: ReceivedMessageDto): Promise<void> {
@@ -123,32 +133,39 @@ export class MessageReceivedUseCase {
 
       const decision = await this.decide(lastAction, data);
 
+      // The outcome and the messages it leads to are saved together (outbox).
       if (decision.kind === 'assistant') {
-        await this.loggingService.messageProcessed({
-          id: data.eventId,
-          contextType: ContextOptions.FAQ,
-          appointmentId: lastAction?.appointmentId,
-        });
-
-        await this.assistantGateway.ask({
-          eventId: data.eventId,
-          contact: '+55' + contactNumber,
-          question: data.Body,
-          followUp: decision.followUp,
-        });
-        return;
+        await this.loggingService.messageProcessed(
+          {
+            id: data.eventId,
+            contextType: ContextOptions.FAQ,
+            appointmentId: lastAction?.appointmentId,
+          },
+          () => [
+            assistantQuestion({
+              eventId: data.eventId,
+              contact: '+55' + contactNumber,
+              question: data.Body,
+              followUp: decision.followUp,
+            }),
+          ],
+        );
+      } else {
+        await this.loggingService.messageProcessed(
+          {
+            id: data.eventId,
+            contextType: decision.contextType,
+            appointmentId: lastAction.appointmentId,
+          },
+          () => [
+            sendMessage(
+              new MessageDataDto(decision.message, contactNumber, data.eventId),
+            ),
+            ...(decision.feedback ? [feedbackReceived(decision.feedback)] : []),
+          ],
+        );
       }
-
-      await this.loggingService.messageProcessed({
-        id: data.eventId,
-        contextType: decision.contextType,
-        appointmentId: lastAction.appointmentId,
-      });
-
-      await this.queueClient.emit(
-        InternalContextOptions.SEND_MESSAGE,
-        new MessageDataDto(decision.message, contactNumber, data.eventId),
-      );
+      this.outboxRelay.nudge();
     } catch (error) {
       // The full error goes to MessageLog: it can quote the patient's message.
       this.logger.error(
@@ -194,7 +211,7 @@ export class MessageReceivedUseCase {
           return {
             kind: 'reply',
             contextType: ContextOptions.COLLECT_FEEDBACK,
-            message: await this.collectFeedbackResponse(lastAction, data),
+            ...(await this.collectFeedbackResponse(lastAction, data)),
           };
         }
         return { kind: 'assistant' };
@@ -219,15 +236,24 @@ export class MessageReceivedUseCase {
     }
   }
 
+  /**
+   * Saves a valid rating and returns it, for execute() to pass on to the
+   * CRM through the outbox with the thank-you message. The rating row is
+   * saved first, on its own: if saving the outcome then fails, the rating
+   * is kept, the error is recorded and nothing is published.
+   */
   async collectFeedbackResponse(
     lastContext: LogDto,
     data: ReceivedMessageDto,
-  ): Promise<string> {
+  ): Promise<FeedbackResponse> {
     const userRating = data.Body.trim();
 
     const isValid = this.collectFeedbackResponseValidator(userRating);
     if (!isValid) {
-      return 'Sua nota deve ser entre 0 e 5. Por favor, envie um valor válido.';
+      return {
+        message:
+          'Sua nota deve ser entre 0 e 5. Por favor, envie um valor válido.',
+      };
     }
 
     const rating = parseInt(userRating);
@@ -237,29 +263,10 @@ export class MessageReceivedUseCase {
       rating,
     } as Feedback);
 
-    await this.publishFeedback(lastContext.appointmentId, rating);
-
-    return 'Obrigado pela avaliação.';
-  }
-
-  /**
-   * The rating is saved above, so the database stays the source of truth.
-   * Failing to tell the CRM must not cost the patient the thank-you message.
-   */
-  private async publishFeedback(
-    appointmentId: number,
-    rating: number,
-  ): Promise<void> {
-    try {
-      await this.integrationsGateway.feedbackReceived({
-        appointmentId,
-        rating,
-      });
-    } catch (error) {
-      this.logger.error(
-        `Could not publish the rating of appointment ${appointmentId} (${describeError(error)})`,
-      );
-    }
+    return {
+      message: 'Obrigado pela avaliação.',
+      feedback: { appointmentId: lastContext.appointmentId, rating },
+    };
   }
 
   async confirmAppointmentResponse(

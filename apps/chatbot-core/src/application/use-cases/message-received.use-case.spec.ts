@@ -6,16 +6,18 @@ import {
   MessageReceivedUseCase,
   parseConfirmation,
 } from './message-received.use-case';
-import { AssistantGateway } from '../../infrastructure/providers/assistant.gateway';
-import { IntegrationsGateway } from '../../infrastructure/providers/integrations.gateway';
 import { AppointmentRepository } from '../../infrastructure/repositories/appointment.repository';
 import { FeedbackRepository } from '../../infrastructure/repositories/feedback.repository';
 import { LoggingService } from '@app/logging';
-import { QueueClient } from '@app/queue';
+import { OutboxRelay } from '@app/outbox';
 import { LogDto, type ReceivedMessageDto } from '@app/shared/dtos';
-import { ContextOptions, InternalContextOptions } from '@app/shared/enums';
+import {
+  ContextOptions,
+  InternalContextOptions,
+  QueuesEnum,
+} from '@app/shared/enums';
 import { FeedbackType } from '@app/shared/enums/feedback-type.enum';
-import type { Feedback } from '@app/database';
+import type { Feedback, OutboxFor, OutboxMessageInput } from '@app/database';
 
 // Mock dependencies
 const mockAppointmentRepository = {
@@ -34,24 +36,32 @@ const mockLoggingService = {
   eventProcessed: jest.fn(),
 };
 
-const mockQueueClient = {
-  emit: jest.fn(),
+const mockOutboxRelay = {
+  nudge: jest.fn(),
 };
 
-const mockIntegrationsGateway = {
-  feedbackReceived: jest.fn(),
-};
-
-const mockAssistantGateway = {
-  ask: jest.fn(),
-};
+/** The messages execute() saved in the outbox along with its outcome */
+const published = (): OutboxMessageInput[] =>
+  mockLoggingService.messageProcessed.mock.calls.flatMap(
+    ([data, outbox]: [{ id: number }, OutboxFor | undefined]) =>
+      outbox ? outbox(data.id) : [],
+  );
+const payloadsOf = (pattern: InternalContextOptions) =>
+  published()
+    .filter((message) => message.pattern === pattern)
+    .map(({ payload }) => payload);
+/** WhatsApp messages to send */
+const sent = () => payloadsOf(InternalContextOptions.SEND_MESSAGE);
+/** Questions for the assistant */
+const asked = () => payloadsOf(InternalContextOptions.ASSISTANT_QUESTION);
+/** Ratings for the CRM */
+const ratings = () => payloadsOf(InternalContextOptions.FEEDBACK_RECEIVED);
 
 describe('MessageReceivedUseCase', () => {
   let useCase: MessageReceivedUseCase;
   let appointmentRepository: AppointmentRepository;
   let feedbackRepository: FeedbackRepository;
   let loggingService: LoggingService;
-  let queueClient: QueueClient;
 
   const contactNumber = '1234567890';
   const receivedMessageData: ReceivedMessageDto = {
@@ -90,16 +100,8 @@ describe('MessageReceivedUseCase', () => {
           useValue: mockLoggingService,
         },
         {
-          provide: QueueClient,
-          useValue: mockQueueClient,
-        },
-        {
-          provide: IntegrationsGateway,
-          useValue: mockIntegrationsGateway,
-        },
-        {
-          provide: AssistantGateway,
-          useValue: mockAssistantGateway,
+          provide: OutboxRelay,
+          useValue: mockOutboxRelay,
         },
       ],
     }).compile();
@@ -110,7 +112,6 @@ describe('MessageReceivedUseCase', () => {
     );
     feedbackRepository = module.get<FeedbackRepository>(FeedbackRepository);
     loggingService = module.get<LoggingService>(LoggingService);
-    queueClient = module.get<QueueClient>(QueueClient);
   });
 
   afterEach(() => jest.restoreAllMocks());
@@ -154,48 +155,31 @@ describe('MessageReceivedUseCase', () => {
           rating: parseInt(rating),
         });
         expect(loggingService.messageProcessed).toHaveBeenCalledTimes(1);
-        expect(loggingService.messageProcessed).toHaveBeenCalledWith({
-          id: messageData.eventId,
-          contextType: ContextOptions.COLLECT_FEEDBACK,
-          appointmentId: lastLogFeedback.appointmentId,
-        });
-        expect(queueClient.emit).toHaveBeenCalledTimes(1);
-        expect(queueClient.emit).toHaveBeenCalledWith(
-          InternalContextOptions.SEND_MESSAGE,
+        expect(loggingService.messageProcessed).toHaveBeenCalledWith(
+          {
+            id: messageData.eventId,
+            contextType: ContextOptions.COLLECT_FEEDBACK,
+            appointmentId: lastLogFeedback.appointmentId,
+          },
+          expect.any(Function),
+        );
+        expect(sent()).toHaveLength(1);
+        expect(sent()).toContainEqual(
           expect.objectContaining({
             message: 'Obrigado pela avaliação.',
             contact: '+55' + contactNumber,
           }),
         );
         expect(loggingService.eventProcessed).not.toHaveBeenCalled(); // No error logging
-        expect(mockIntegrationsGateway.feedbackReceived).toHaveBeenCalledWith({
-          appointmentId: lastLogFeedback.appointmentId,
-          rating: 4,
-        });
-      });
-
-      it('still thanks the patient when the rating cannot be published to the CRM', async () => {
-        const errorLog = jest
-          .spyOn(Logger.prototype, 'error')
-          .mockImplementation(() => {});
-        mockLoggingService.getLastLogByContactInfo.mockResolvedValueOnce(
-          lastLogFeedback,
-        );
-        mockIntegrationsGateway.feedbackReceived.mockRejectedValueOnce(
-          new Error('broker down'),
-        );
-
-        await useCase.execute({ ...receivedMessageData, Body: '5' });
-
-        expect(feedbackRepository.create).toHaveBeenCalledTimes(1);
-        expect(errorLog).toHaveBeenCalledWith(
-          expect.stringContaining('appointment 123'),
-        );
-        expect(queueClient.emit).toHaveBeenCalledWith(
-          InternalContextOptions.SEND_MESSAGE,
-          expect.objectContaining({ message: 'Obrigado pela avaliação.' }),
-        );
-        expect(loggingService.eventProcessed).not.toHaveBeenCalled();
+        // The rating goes to the CRM in the same transaction as the reply.
+        expect(ratings()).toEqual([
+          { appointmentId: lastLogFeedback.appointmentId, rating: 4 },
+        ]);
+        expect(published().map(({ queue }) => queue)).toEqual([
+          QueuesEnum.MESSAGE_WORKER,
+          QueuesEnum.INTEGRATIONS,
+        ]);
+        expect(mockOutboxRelay.nudge).toHaveBeenCalledTimes(1);
       });
 
       it('should handle an out-of-range rating ("7"), log, and emit validation error message', async () => {
@@ -215,11 +199,10 @@ describe('MessageReceivedUseCase', () => {
           contactNumber,
         );
         expect(feedbackRepository.create).not.toHaveBeenCalled(); // Should not create feedback
-        expect(mockIntegrationsGateway.feedbackReceived).not.toHaveBeenCalled();
+        expect(ratings()).toEqual([]);
         expect(loggingService.messageProcessed).toHaveBeenCalledTimes(1);
-        expect(queueClient.emit).toHaveBeenCalledTimes(1);
-        expect(queueClient.emit).toHaveBeenCalledWith(
-          InternalContextOptions.SEND_MESSAGE,
+        expect(sent()).toHaveLength(1);
+        expect(sent()).toContainEqual(
           expect.objectContaining({
             message:
               'Sua nota deve ser entre 0 e 5. Por favor, envie um valor válido.',
@@ -266,9 +249,8 @@ describe('MessageReceivedUseCase', () => {
           appointmentRepository.cancelAppointmentById,
         ).not.toHaveBeenCalled();
         expect(loggingService.messageProcessed).toHaveBeenCalledTimes(1);
-        expect(queueClient.emit).toHaveBeenCalledTimes(1);
-        expect(queueClient.emit).toHaveBeenCalledWith(
-          InternalContextOptions.SEND_MESSAGE,
+        expect(sent()).toHaveLength(1);
+        expect(sent()).toContainEqual(
           expect.objectContaining({
             message: 'Seu agendamento foi confirmado. Obrigado!',
             contact: '+55' + contactNumber,
@@ -306,9 +288,8 @@ describe('MessageReceivedUseCase', () => {
           appointmentRepository.confirmAppointmentById,
         ).not.toHaveBeenCalled();
         expect(loggingService.messageProcessed).toHaveBeenCalledTimes(1);
-        expect(queueClient.emit).toHaveBeenCalledTimes(1);
-        expect(queueClient.emit).toHaveBeenCalledWith(
-          InternalContextOptions.SEND_MESSAGE,
+        expect(sent()).toHaveLength(1);
+        expect(sent()).toContainEqual(
           expect.objectContaining({
             message:
               'Seu agendamento foi cancelado. Obrigado! \nCaso tenha cancelado por engano, entre em contato no 0500.',
@@ -336,8 +317,8 @@ describe('MessageReceivedUseCase', () => {
         expect(
           appointmentRepository.cancelAppointmentById,
         ).not.toHaveBeenCalled();
-        expect(queueClient.emit).not.toHaveBeenCalled();
-        expect(mockAssistantGateway.ask).toHaveBeenCalledWith({
+        expect(sent()).toEqual([]);
+        expect(asked()).toContainEqual({
           eventId: messageData.eventId,
           contact: '+55' + contactNumber,
           question: 'talvez',
@@ -357,7 +338,7 @@ describe('MessageReceivedUseCase', () => {
           expect(
             appointmentRepository.confirmAppointmentById,
           ).toHaveBeenCalledWith(123);
-          expect(mockAssistantGateway.ask).not.toHaveBeenCalled();
+          expect(asked()).toEqual([]);
         },
       );
 
@@ -382,7 +363,7 @@ describe('MessageReceivedUseCase', () => {
         expect(
           appointmentRepository.cancelAppointmentById,
         ).not.toHaveBeenCalled();
-        expect(mockAssistantGateway.ask).toHaveBeenCalledWith(
+        expect(asked()).toContainEqual(
           expect.objectContaining({
             question: body,
             followUp: CONFIRMATION_FOLLOW_UP,
@@ -428,7 +409,7 @@ describe('MessageReceivedUseCase', () => {
         appointmentRepository.cancelAppointmentById,
       ).not.toHaveBeenCalled();
       expect(loggingService.messageProcessed).not.toHaveBeenCalled();
-      expect(queueClient.emit).not.toHaveBeenCalled();
+      expect(sent()).toEqual([]);
     });
 
     // --- Free text goes to the AI assistant ---
@@ -438,19 +419,22 @@ describe('MessageReceivedUseCase', () => {
         followUp: string | undefined,
         appointmentId: number | undefined,
       ) => {
-        expect(loggingService.messageProcessed).toHaveBeenCalledWith({
-          id: messageData.eventId,
-          contextType: ContextOptions.FAQ,
-          appointmentId,
-        });
-        expect(mockAssistantGateway.ask).toHaveBeenCalledTimes(1);
-        expect(mockAssistantGateway.ask).toHaveBeenCalledWith({
+        expect(loggingService.messageProcessed).toHaveBeenCalledWith(
+          {
+            id: messageData.eventId,
+            contextType: ContextOptions.FAQ,
+            appointmentId,
+          },
+          expect.any(Function),
+        );
+        expect(asked()).toHaveLength(1);
+        expect(asked()).toContainEqual({
           eventId: messageData.eventId,
           contact: '+55' + contactNumber,
           question: messageData.Body,
           followUp,
         });
-        expect(queueClient.emit).not.toHaveBeenCalled();
+        expect(sent()).toEqual([]);
         expect(loggingService.eventProcessed).not.toHaveBeenCalled();
       };
 
@@ -591,19 +575,24 @@ describe('MessageReceivedUseCase', () => {
         expectHandedToAssistant(messageData, undefined, 123);
       });
 
-      it('logs the error when the assistant queue is unavailable', async () => {
-        const error = new Error('broker down');
+      it('records the error when saving the outcome fails, publishing nothing', async () => {
+        const errorLog = jest
+          .spyOn(Logger.prototype, 'error')
+          .mockImplementation(() => {});
+        const error = new Error('db down');
         mockLoggingService.getLastLogByContactInfo.mockResolvedValueOnce(
           undefined,
         );
-        mockAssistantGateway.ask.mockRejectedValueOnce(error);
+        mockLoggingService.messageProcessed.mockRejectedValueOnce(error);
 
         await useCase.execute({ ...receivedMessageData, Body: 'Oi?' });
 
+        expect(errorLog).toHaveBeenCalled();
         expect(loggingService.eventProcessed).toHaveBeenCalledWith({
           id: receivedMessageData.eventId,
           msgError: `${error}`,
         });
+        expect(mockOutboxRelay.nudge).not.toHaveBeenCalled();
       });
     });
 
@@ -618,7 +607,7 @@ describe('MessageReceivedUseCase', () => {
       expect(appointmentRepository.confirmAppointmentById).toHaveBeenCalledWith(
         123,
       );
-      expect(mockAssistantGateway.ask).not.toHaveBeenCalled();
+      expect(asked()).toEqual([]);
     });
 
     // Add more specific error tests for repository failures, queue emit failures etc. if needed,

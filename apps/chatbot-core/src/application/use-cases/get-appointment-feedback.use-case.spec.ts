@@ -3,10 +3,14 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { GetAppointmentFeedbackUseCase } from './get-appointment-feedback.use-case'; // Import the target use case
 import { AppointmentRepository } from '../../infrastructure/repositories/appointment.repository';
 import { LoggingService } from '@app/logging';
-import { QueueClient } from '@app/queue';
+import { OutboxRelay } from '@app/outbox';
 import { TextGenerator } from '../ports/text-generator.port';
 import { EventDataDto, MessageDataDto } from '@app/shared/dtos';
-import { ContextOptions, InternalContextOptions } from '@app/shared/enums';
+import {
+  ContextOptions,
+  InternalContextOptions,
+  QueuesEnum,
+} from '@app/shared/enums';
 
 // Mock dependencies
 const mockAppointmentRepository = {
@@ -17,8 +21,8 @@ const mockLoggingService = {
   eventProcessed: jest.fn(),
 };
 
-const mockQueueClient = {
-  emit: jest.fn(),
+const mockOutboxRelay = {
+  nudge: jest.fn(),
 };
 
 const mockGenerativeAI = {
@@ -51,8 +55,8 @@ describe('GetAppointmentFeedbackUseCase', () => {
           useValue: mockLoggingService,
         },
         {
-          provide: QueueClient,
-          useValue: mockQueueClient,
+          provide: OutboxRelay,
+          useValue: mockOutboxRelay,
         },
         {
           provide: TextGenerator,
@@ -134,26 +138,34 @@ describe('GetAppointmentFeedbackUseCase', () => {
 
       // 3. Check logging call (success)
       expect(mockLoggingService.eventProcessed).toHaveBeenCalledTimes(1);
-      expect(mockLoggingService.eventProcessed).toHaveBeenCalledWith({
-        id: eventData.eventId,
-        contactInfo: mockAppointment.Patient.phone,
-        msgContent: generatedFeedbackMessage, // Check for the feedback message
-      });
+      expect(mockLoggingService.eventProcessed).toHaveBeenCalledWith(
+        {
+          id: eventData.eventId,
+          contactInfo: mockAppointment.Patient.phone,
+          msgContent: generatedFeedbackMessage, // Check for the feedback message
+        },
+        expect.any(Function),
+      );
       expect(mockLoggingService.eventProcessed).not.toHaveBeenCalledWith(
         expect.objectContaining({ msgError: expect.any(String) }),
       );
 
-      // 4. Check queue emit call
-      expect(mockQueueClient.emit).toHaveBeenCalledTimes(1);
-      const expectedMessageData = new MessageDataDto(
-        generatedFeedbackMessage,
-        mockAppointment.Patient.phone,
-        eventData.eventId,
-      );
-      expect(mockQueueClient.emit).toHaveBeenCalledWith(
-        InternalContextOptions.SEND_MESSAGE,
-        expectedMessageData,
-      );
+      // 4. The WhatsApp to send is saved with the outcome (outbox)
+      const outbox = mockLoggingService.eventProcessed.mock.calls[0][1];
+      expect(outbox(eventData.eventId)).toEqual([
+        {
+          queue: QueuesEnum.MESSAGE_WORKER,
+          pattern: InternalContextOptions.SEND_MESSAGE,
+          payload: {
+            ...new MessageDataDto(
+              generatedFeedbackMessage,
+              mockAppointment.Patient.phone,
+              eventData.eventId,
+            ),
+          },
+        },
+      ]);
+      expect(mockOutboxRelay.nudge).toHaveBeenCalledTimes(1);
 
       // 5. Check nothing was logged as an error
       expect(errorLogSpy).not.toHaveBeenCalled();
@@ -184,7 +196,7 @@ describe('GetAppointmentFeedbackUseCase', () => {
         msgError: expect.stringContaining('Agendamento não encontrado.'),
       });
       expect(mockGenerativeAI.generateContent).not.toHaveBeenCalled();
-      expect(mockQueueClient.emit).not.toHaveBeenCalled();
+      expect(mockOutboxRelay.nudge).not.toHaveBeenCalled();
       expect(mockLoggingService.eventProcessed).not.toHaveBeenCalledWith(
         expect.objectContaining({ msgContent: expect.any(String) }),
       );
@@ -217,7 +229,7 @@ describe('GetAppointmentFeedbackUseCase', () => {
         id: eventData.eventId,
         msgError: `${genAiError}`,
       });
-      expect(mockQueueClient.emit).not.toHaveBeenCalled();
+      expect(mockOutboxRelay.nudge).not.toHaveBeenCalled();
       expect(mockLoggingService.eventProcessed).not.toHaveBeenCalledWith(
         expect.objectContaining({ msgContent: expect.any(String) }),
       );

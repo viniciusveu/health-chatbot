@@ -12,6 +12,8 @@ async function bootstrap() {
       options: generateQueueOptions(QueuesEnum.CHATBOT),
     },
   );
+  // On SIGTERM, lets the outbox relay finish its message in flight.
+  app.enableShutdownHooks();
   await app.listen();
 }
 bootstrap().catch((error) => console.log(error));

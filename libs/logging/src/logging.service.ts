@@ -68,17 +68,43 @@ export class LoggingService {
    * handled at the same time cannot both get it.
    */
   async claimEvent(id: number): Promise<boolean> {
-    return this.loggingRepository.updateIfStatus(id, LogStatus.EVENT_RECEIVED, {
-      status: LogStatus.EVENT_PROCESSING,
-    });
+    return this.loggingRepository.updateIfStatus(
+      id,
+      { in: [LogStatus.EVENT_RECEIVED] },
+      { status: LogStatus.EVENT_PROCESSING },
+    );
   }
 
-  async eventProcessed({
-    id,
-    msgContent,
-    msgError,
-    contactInfo,
-  }: Partial<LogDto>): Promise<void> {
+  /** Claims a patient's message for processing, as claimEvent does. */
+  async claimMessage(id: number): Promise<boolean> {
+    return this.loggingRepository.updateIfStatus(
+      id,
+      { in: [LogStatus.MESSAGE_RECEIVED] },
+      { status: LogStatus.MESSAGE_PROCESSING },
+    );
+  }
+
+  /**
+   * Claims the WhatsApp message of an event for sending. Any status before
+   * sending qualifies (the message can come from an event, a reply or the
+   * assistant), so only a second copy loses.
+   */
+  async claimSend(id: number): Promise<boolean> {
+    return this.loggingRepository.updateIfStatus(
+      id,
+      { notIn: [LogStatus.MESSAGE_SENDING, LogStatus.MESSAGE_SENT] },
+      { status: LogStatus.MESSAGE_SENDING },
+    );
+  }
+
+  /**
+   * Records the outcome of an event. With `outbox`, its messages (such as
+   * the WhatsApp to send) are saved in the same transaction.
+   */
+  async eventProcessed(
+    { id, msgContent, msgError, contactInfo }: Partial<LogDto>,
+    outbox?: OutboxFor,
+  ): Promise<void> {
     try {
       const logToUpdate: any = {
         status: LogStatus.EVENT_PROCESSED,
@@ -91,7 +117,7 @@ export class LoggingService {
         logToUpdate.type = LogType.ERROR;
       }
 
-      await this.loggingRepository.update(id, logToUpdate);
+      await this.loggingRepository.update(id, logToUpdate, outbox);
     } catch (error) {
       throw new Error(error, { cause: error });
     }
@@ -116,12 +142,19 @@ export class LoggingService {
     }
   }
 
-  async messageReceived(msgData: {
-    from: string;
-    body: string;
-    msgError?: string;
-    idempotencyKey?: string;
-  }): Promise<number> {
+  /**
+   * Registers a patient's message. With `outbox`, the messages built from
+   * the new id are saved in the same transaction.
+   */
+  async messageReceived(
+    msgData: {
+      from: string;
+      body: string;
+      msgError?: string;
+      idempotencyKey?: string;
+    },
+    outbox?: OutboxFor,
+  ): Promise<number> {
     try {
       const logToCreate: any = {
         type: LogType.INFO,
@@ -140,19 +173,21 @@ export class LoggingService {
         logToCreate.type = LogType.ERROR;
       }
 
-      const logCreatedId = await this.loggingRepository.create(logToCreate);
+      const logCreatedId = await this.loggingRepository.create(
+        logToCreate,
+        outbox,
+      );
       return logCreatedId;
     } catch (error) {
       throw new Error(error, { cause: error });
     }
   }
 
-  async messageProcessed({
-    id,
-    contextType,
-    appointmentId,
-    msgError,
-  }: Partial<LogDto>): Promise<void> {
+  /** Records how a patient's message was handled, with its outbox messages. */
+  async messageProcessed(
+    { id, contextType, appointmentId, msgError }: Partial<LogDto>,
+    outbox?: OutboxFor,
+  ): Promise<void> {
     try {
       const logToUpdate: any = {
         status: LogStatus.MESSAGE_PROCESSED,
@@ -165,22 +200,9 @@ export class LoggingService {
         logToUpdate.type = LogType.ERROR;
       }
 
-      await this.loggingRepository.update(id, logToUpdate);
+      await this.loggingRepository.update(id, logToUpdate, outbox);
     } catch (error) {
       throw new Error(error, { cause: error });
     }
-  }
-
-  /**
-   * Records that an incoming event or message could not be handed to the
-   * queue, and frees its idempotency key so a retry from the sender is
-   * processed instead of being discarded as a duplicate.
-   */
-  async eventFailed({ id, msgError }: Partial<LogDto>): Promise<void> {
-    await this.loggingRepository.update(id, {
-      type: LogType.ERROR,
-      msgError,
-      idempotencyKey: null,
-    });
   }
 }

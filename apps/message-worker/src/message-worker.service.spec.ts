@@ -1,10 +1,11 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { MessageWorkerService } from './message-worker.service';
 import { LoggingService } from '@app/logging';
-import { QueueClient } from '@app/queue';
+import { OutboxRelay } from '@app/outbox';
+import type { OutboxFor } from '@app/database';
 import { TwilioService } from './twilio.service';
 import { MessageDataDto } from '@app/shared/dtos';
-import { InternalContextOptions } from '@app/shared/enums';
+import { InternalContextOptions, QueuesEnum } from '@app/shared/enums';
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
@@ -13,11 +14,18 @@ const mockLoggingService = {
   messageSent: jest.fn(),
   messageReceived: jest.fn(),
   findByIdempotencyKey: jest.fn(),
-  eventFailed: jest.fn(),
+  claimSend: jest.fn(),
 };
 
-const mockQueueClient = {
-  emit: jest.fn(),
+const mockOutboxRelay = {
+  nudge: jest.fn(),
+};
+
+/** What receiveMessage saved in the outbox with the message that got `id` */
+const outboxFor = (id: number) => {
+  const outbox: OutboxFor | undefined =
+    mockLoggingService.messageReceived.mock.calls[0]?.[1];
+  return outbox ? outbox(id) : [];
 };
 
 const mockTwilioService = {
@@ -44,12 +52,13 @@ describe('MessageWorkerService', () => {
   beforeEach(async () => {
     // Reset mocks before each test
     jest.clearAllMocks();
+    mockLoggingService.claimSend.mockResolvedValue(true);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         MessageWorkerService,
         { provide: LoggingService, useValue: mockLoggingService },
-        { provide: QueueClient, useValue: mockQueueClient },
+        { provide: OutboxRelay, useValue: mockOutboxRelay },
         { provide: TwilioService, useValue: mockTwilioService },
         { provide: ConfigService, useValue: mockConfigService },
       ],
@@ -127,6 +136,26 @@ describe('MessageWorkerService', () => {
       expect(loggedText()).not.toContain(testData.message);
     });
 
+    it('claims the send first, so a second copy of the message is skipped', async () => {
+      mockLoggingService.claimSend.mockResolvedValueOnce(false);
+
+      await service.sendMessage(testData);
+
+      expect(mockLoggingService.claimSend).toHaveBeenCalledWith(123);
+      expect(mockTwilioService.sendWhatsappMessage).not.toHaveBeenCalled();
+      expect(mockLoggingService.messageSent).not.toHaveBeenCalled();
+      expect(loggedText()).toContain(
+        'Event 123 was already sent, copy skipped',
+      );
+    });
+
+    it('skips a message without a valid eventId, without claiming anything', async () => {
+      await service.sendMessage({ ...testData, eventId: undefined });
+
+      expect(mockLoggingService.claimSend).not.toHaveBeenCalled();
+      expect(mockTwilioService.sendWhatsappMessage).not.toHaveBeenCalled();
+    });
+
     it('does not record a sent message as failed when only the MessageLog update fails', async () => {
       // Arrange
       const loggingError = new Error('Logging DB Error');
@@ -175,19 +204,22 @@ describe('MessageWorkerService', () => {
       expect(loggedText()).not.toContain(testFrom);
       expect(loggedText()).not.toContain(testBody);
       expect(mockLoggingService.messageReceived).toHaveBeenCalledTimes(1);
-      expect(mockLoggingService.messageReceived).toHaveBeenCalledWith({
-        from: testFrom,
-        body: testBody,
-      });
-      expect(mockQueueClient.emit).toHaveBeenCalledTimes(1);
-      expect(mockQueueClient.emit).toHaveBeenCalledWith(
-        InternalContextOptions.MESSAGE_RECEIVED,
+      expect(mockLoggingService.messageReceived).toHaveBeenCalledWith(
         {
-          From: testFrom,
-          Body: testBody,
-          eventId: mockEventId,
+          from: testFrom,
+          body: testBody,
         },
+        expect.any(Function),
       );
+      // Saved with its event for chatbot-core in one transaction (outbox)
+      expect(outboxFor(mockEventId)).toEqual([
+        {
+          queue: QueuesEnum.CHATBOT,
+          pattern: InternalContextOptions.MESSAGE_RECEIVED,
+          payload: { eventId: mockEventId, From: testFrom, Body: testBody },
+        },
+      ]);
+      expect(mockOutboxRelay.nudge).toHaveBeenCalledTimes(1);
       expect(Logger.warn).not.toHaveBeenCalled();
     });
 
@@ -203,7 +235,7 @@ describe('MessageWorkerService', () => {
         "Incomplete Twilio message received. Missing 'from' or 'body'.",
       );
       expect(mockLoggingService.messageReceived).not.toHaveBeenCalled();
-      expect(mockQueueClient.emit).not.toHaveBeenCalled();
+      expect(mockOutboxRelay.nudge).not.toHaveBeenCalled();
     });
 
     it('should log warning and return early if Body is missing', async () => {
@@ -218,7 +250,7 @@ describe('MessageWorkerService', () => {
         "Incomplete Twilio message received. Missing 'from' or 'body'.",
       );
       expect(mockLoggingService.messageReceived).not.toHaveBeenCalled();
-      expect(mockQueueClient.emit).not.toHaveBeenCalled();
+      expect(mockOutboxRelay.nudge).not.toHaveBeenCalled();
     });
 
     it('should re-throw error if LoggingService.messageReceived fails', async () => {
@@ -231,11 +263,14 @@ describe('MessageWorkerService', () => {
         loggingError,
       );
       expect(mockLoggingService.messageReceived).toHaveBeenCalledTimes(1);
-      expect(mockLoggingService.messageReceived).toHaveBeenCalledWith({
-        from: testFrom,
-        body: testBody,
-      });
-      expect(mockQueueClient.emit).not.toHaveBeenCalled(); // Should not emit if logging failed
+      expect(mockLoggingService.messageReceived).toHaveBeenCalledWith(
+        {
+          from: testFrom,
+          body: testBody,
+        },
+        expect.any(Function),
+      );
+      expect(mockOutboxRelay.nudge).not.toHaveBeenCalled();
       expect(Logger.warn).not.toHaveBeenCalled();
     });
   });
@@ -257,15 +292,19 @@ describe('MessageWorkerService', () => {
       expect(mockLoggingService.findByIdempotencyKey).toHaveBeenCalledWith(
         `twilio:${messageSid}`,
       );
-      expect(mockLoggingService.messageReceived).toHaveBeenCalledWith({
-        from,
-        body,
-        idempotencyKey: `twilio:${messageSid}`,
-      });
-      expect(mockQueueClient.emit).toHaveBeenCalledWith(
-        InternalContextOptions.MESSAGE_RECEIVED,
-        { From: from, Body: body, eventId: 77 },
+      expect(mockLoggingService.messageReceived).toHaveBeenCalledWith(
+        {
+          from,
+          body,
+          idempotencyKey: `twilio:${messageSid}`,
+        },
+        expect.any(Function),
       );
+      expect(outboxFor(77)[0].payload).toEqual({
+        From: from,
+        Body: body,
+        eventId: 77,
+      });
     });
 
     it('should ignore a message Twilio delivered before', async () => {
@@ -274,7 +313,7 @@ describe('MessageWorkerService', () => {
       await service.receiveMessage(from, body, messageSid);
 
       expect(mockLoggingService.messageReceived).not.toHaveBeenCalled();
-      expect(mockQueueClient.emit).not.toHaveBeenCalled();
+      expect(mockOutboxRelay.nudge).not.toHaveBeenCalled();
       expect(Logger.warn).toHaveBeenCalledWith(
         `Ignoring duplicate Twilio message ${messageSid}`,
       );
@@ -291,22 +330,7 @@ describe('MessageWorkerService', () => {
       await expect(
         service.receiveMessage(from, body, messageSid),
       ).resolves.toBeUndefined();
-      expect(mockQueueClient.emit).not.toHaveBeenCalled();
-    });
-
-    it('should release the key when the message cannot be enqueued', async () => {
-      const brokerError = new Error('broker unavailable');
-      mockLoggingService.findByIdempotencyKey.mockResolvedValueOnce(null);
-      mockLoggingService.messageReceived.mockResolvedValueOnce(77);
-      mockQueueClient.emit.mockRejectedValueOnce(brokerError);
-
-      await expect(
-        service.receiveMessage(from, body, messageSid),
-      ).rejects.toThrow(brokerError);
-      expect(mockLoggingService.eventFailed).toHaveBeenCalledWith({
-        id: 77,
-        msgError: `${brokerError}`,
-      });
+      expect(mockOutboxRelay.nudge).not.toHaveBeenCalled();
     });
   });
 });

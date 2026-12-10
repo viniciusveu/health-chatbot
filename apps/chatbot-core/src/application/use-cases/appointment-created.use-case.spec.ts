@@ -3,10 +3,14 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { AppointmentCreatedUseCase } from './appointment-created.use-case';
 import { AppointmentRepository } from '../../infrastructure/repositories/appointment.repository';
 import { LoggingService } from '@app/logging';
-import { QueueClient } from '@app/queue';
+import { OutboxRelay } from '@app/outbox';
 import { TextGenerator } from '../ports/text-generator.port';
 import { EventDataDto, MessageDataDto } from '@app/shared/dtos';
-import { ContextOptions, InternalContextOptions } from '@app/shared/enums';
+import {
+  ContextOptions,
+  InternalContextOptions,
+  QueuesEnum,
+} from '@app/shared/enums';
 
 // Mock dependencies
 const mockAppointmentRepository = {
@@ -17,8 +21,8 @@ const mockLoggingService = {
   eventProcessed: jest.fn(),
 };
 
-const mockQueueClient = {
-  emit: jest.fn(),
+const mockOutboxRelay = {
+  nudge: jest.fn(),
 };
 
 const mockGenerativeAI = {
@@ -51,8 +55,8 @@ describe('AppointmentCreatedUseCase', () => {
           useValue: mockLoggingService,
         },
         {
-          provide: QueueClient,
-          useValue: mockQueueClient,
+          provide: OutboxRelay,
+          useValue: mockOutboxRelay,
         },
         {
           provide: TextGenerator,
@@ -125,27 +129,35 @@ describe('AppointmentCreatedUseCase', () => {
 
       // 3. Check logging call (success)
       expect(mockLoggingService.eventProcessed).toHaveBeenCalledTimes(1);
-      expect(mockLoggingService.eventProcessed).toHaveBeenCalledWith({
-        id: eventData.eventId,
-        contactInfo: mockAppointment.Patient.phone,
-        msgContent: generatedMessage,
-      });
+      expect(mockLoggingService.eventProcessed).toHaveBeenCalledWith(
+        {
+          id: eventData.eventId,
+          contactInfo: mockAppointment.Patient.phone,
+          msgContent: generatedMessage,
+        },
+        expect.any(Function),
+      );
       // Ensure error logging was NOT called
       expect(mockLoggingService.eventProcessed).not.toHaveBeenCalledWith(
         expect.objectContaining({ msgError: expect.any(String) }),
       );
 
-      // 4. Check queue emit call
-      expect(mockQueueClient.emit).toHaveBeenCalledTimes(1);
-      const expectedMessageData = new MessageDataDto(
-        generatedMessage,
-        mockAppointment.Patient.phone,
-        eventData.eventId,
-      );
-      expect(mockQueueClient.emit).toHaveBeenCalledWith(
-        InternalContextOptions.SEND_MESSAGE,
-        expectedMessageData,
-      );
+      // 4. The WhatsApp to send is saved with the outcome (outbox)
+      const outbox = mockLoggingService.eventProcessed.mock.calls[0][1];
+      expect(outbox(eventData.eventId)).toEqual([
+        {
+          queue: QueuesEnum.MESSAGE_WORKER,
+          pattern: InternalContextOptions.SEND_MESSAGE,
+          payload: {
+            ...new MessageDataDto(
+              generatedMessage,
+              mockAppointment.Patient.phone,
+              eventData.eventId,
+            ),
+          },
+        },
+      ]);
+      expect(mockOutboxRelay.nudge).toHaveBeenCalledTimes(1);
 
       // 5. Check nothing was logged as an error
       expect(errorLogSpy).not.toHaveBeenCalled();
@@ -181,7 +193,7 @@ describe('AppointmentCreatedUseCase', () => {
 
       // 3. Ensure subsequent steps were NOT called
       expect(mockGenerativeAI.generateContent).not.toHaveBeenCalled();
-      expect(mockQueueClient.emit).not.toHaveBeenCalled();
+      expect(mockOutboxRelay.nudge).not.toHaveBeenCalled();
       // Ensure success logging was NOT called
       expect(mockLoggingService.eventProcessed).not.toHaveBeenCalledWith(
         expect.objectContaining({ msgContent: expect.any(String) }),
@@ -220,7 +232,7 @@ describe('AppointmentCreatedUseCase', () => {
       });
 
       // 3. Ensure queue emit was NOT called
-      expect(mockQueueClient.emit).not.toHaveBeenCalled();
+      expect(mockOutboxRelay.nudge).not.toHaveBeenCalled();
       // Ensure success logging was NOT called
       expect(mockLoggingService.eventProcessed).not.toHaveBeenCalledWith(
         expect.objectContaining({ msgContent: expect.any(String) }),
@@ -262,46 +274,7 @@ describe('AppointmentCreatedUseCase', () => {
       });
 
       // 3. Ensure queue emit was NOT called
-      expect(mockQueueClient.emit).not.toHaveBeenCalled();
-    });
-
-    it('should log error if queueClient.emit fails', async () => {
-      // Arrange
-      const emitError = new Error('Queue Emit Error');
-      mockAppointmentRepository.getAppointmentById.mockResolvedValueOnce(
-        mockAppointment,
-      );
-      mockGenerativeAI.generateContent.mockResolvedValueOnce(generatedMessage);
-      mockLoggingService.eventProcessed.mockResolvedValueOnce(undefined); // First log succeeds
-      mockQueueClient.emit.mockImplementationOnce(() => {
-        // Simulate emit failure
-        throw emitError;
-      });
-
-      // Act
-      await useCase.execute(eventData);
-
-      // Assert
-      // 1. Check repository, GenAI, first logging, and emit calls
-      expect(
-        mockAppointmentRepository.getAppointmentById,
-      ).toHaveBeenCalledTimes(1);
-      expect(mockGenerativeAI.generateContent).toHaveBeenCalledTimes(1);
-      expect(mockLoggingService.eventProcessed).toHaveBeenCalledTimes(2); // Called once for success, once for error
-      expect(mockQueueClient.emit).toHaveBeenCalledTimes(1); // Emit was called before throwing
-
-      // 2. Check error logging
-      expect(errorLogSpy).toHaveBeenCalledTimes(1);
-      expect(errorLogSpy).toHaveBeenCalledWith(
-        `Event ${eventData.eventId} failed (Error)`,
-        expect.stringContaining('at '),
-      );
-      expect(loggedText()).not.toContain(emitError.message);
-      // Check the second call (error logging)
-      expect(mockLoggingService.eventProcessed).toHaveBeenNthCalledWith(2, {
-        id: eventData.eventId,
-        msgError: `${emitError}`,
-      });
+      expect(mockOutboxRelay.nudge).not.toHaveBeenCalled();
     });
   });
 });

@@ -1,10 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { TextGenerator } from '../ports/text-generator.port';
 import { EventDataDto, MessageDataDto } from '@app/shared/dtos';
-import { InternalContextOptions } from '@app/shared/enums';
 import { describeError, stackFrames } from '@app/shared/helpers';
 import { AppointmentRepository } from '../../infrastructure/repositories/appointment.repository';
-import { QueueClient } from '@app/queue';
+import { OutboxRelay, sendMessage } from '@app/outbox';
 import { LoggingService } from '@app/logging';
 
 @Injectable()
@@ -14,7 +13,7 @@ export class GetAppointmentFeedbackUseCase {
   constructor(
     private readonly appointmentRepository: AppointmentRepository,
     private readonly loggingService: LoggingService,
-    private readonly queueClient: QueueClient,
+    private readonly outboxRelay: OutboxRelay,
     private readonly generativeAI: TextGenerator,
   ) {}
 
@@ -41,20 +40,24 @@ export class GetAppointmentFeedbackUseCase {
       const generatedMessage =
         await this.generativeAI.generateContent(textPrompt);
 
-      await this.loggingService.eventProcessed({
-        id: data.eventId,
-        contactInfo: appointment.Patient.phone,
-        msgContent: generatedMessage,
-      });
-
-      await this.queueClient.emit(
-        InternalContextOptions.SEND_MESSAGE,
-        new MessageDataDto(
-          generatedMessage,
-          appointment.Patient.phone,
-          data.eventId,
-        ),
+      // The outcome and the WhatsApp to send are saved together (outbox).
+      await this.loggingService.eventProcessed(
+        {
+          id: data.eventId,
+          contactInfo: appointment.Patient.phone,
+          msgContent: generatedMessage,
+        },
+        () => [
+          sendMessage(
+            new MessageDataDto(
+              generatedMessage,
+              appointment.Patient.phone,
+              data.eventId,
+            ),
+          ),
+        ],
       );
+      this.outboxRelay.nudge();
     } catch (error) {
       // The full error goes to MessageLog: it can quote the patient's data.
       this.logger.error(

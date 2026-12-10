@@ -68,6 +68,20 @@ describe('LoggingRepository', () => {
     });
   });
 
+  describe('update with outbox messages', () => {
+    it('passes them along, to save in the same transaction', async () => {
+      const outbox = jest.fn();
+
+      await repository.update(1, { msgContent: 'x' }, outbox);
+
+      expect(mockLoggingRepository.update).toHaveBeenCalledWith(
+        1,
+        { msgContent: 'x' },
+        outbox,
+      );
+    });
+  });
+
   describe('updateIfStatus', () => {
     it('returns whether the repository updated the row', async () => {
       (mockLoggingRepository.updateIfStatus as jest.Mock).mockResolvedValue(
@@ -75,11 +89,11 @@ describe('LoggingRepository', () => {
       );
 
       await expect(
-        repository.updateIfStatus(1, 'event_received', {}),
+        repository.updateIfStatus(1, { in: ['event_received'] }, {}),
       ).resolves.toBe(true);
       expect(mockLoggingRepository.updateIfStatus).toHaveBeenCalledWith(
         1,
-        'event_received',
+        { in: ['event_received'] },
         {},
       );
     });
