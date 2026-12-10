@@ -16,10 +16,7 @@ import { LoggingModule } from '@app/logging';
 import { GetAppointmentFeedbackUseCase } from './application/use-cases/get-appointment-feedback.use-case';
 import { FeedbackRepository } from './infrastructure/repositories/feedback.repository';
 import { ClientsModule, Transport } from '@nestjs/microservices';
-import {
-  generateQueueOptions,
-  INTEGRATIONS_QUEUE_TTL_MS,
-} from '@app/shared/helpers';
+import { generateQueueOptions, queueOptionsFor } from '@app/shared/helpers';
 import { AssistantGateway } from './infrastructure/providers/assistant.gateway';
 import { IntegrationsGateway } from './infrastructure/providers/integrations.gateway';
 
@@ -47,10 +44,7 @@ const USE_CASES = [
       {
         name: QueueClientsEnum.INTEGRATIONS,
         transport: Transport.RMQ,
-        options: generateQueueOptions(
-          QueuesEnum.INTEGRATIONS,
-          INTEGRATIONS_QUEUE_TTL_MS,
-        ),
+        options: queueOptionsFor(QueuesEnum.INTEGRATIONS),
       },
     ]),
     DatabaseModule,

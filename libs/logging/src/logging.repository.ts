@@ -1,4 +1,4 @@
-import type { LoggingRepositoryInterface } from '@app/database';
+import type { LoggingRepositoryInterface, OutboxFor } from '@app/database';
 import { Injectable } from '@nestjs/common';
 import { RepositoryFactory } from '@app/database/repository.factory';
 import { LogDto } from '@app/shared/dtos';
@@ -12,9 +12,18 @@ export class LoggingRepository implements LoggingRepositoryInterface {
     await repo.update(id, data);
   }
 
-  create(data: Partial<LogDto>): Promise<number> {
+  create(data: Partial<LogDto>, outbox?: OutboxFor): Promise<number> {
     const repo = this.repositoryFactory.getLoggingRepository();
-    return repo.create(data);
+    return outbox ? repo.create(data, outbox) : repo.create(data);
+  }
+
+  updateIfStatus(
+    id: number,
+    status: string,
+    data: Partial<LogDto>,
+  ): Promise<boolean> {
+    const repo = this.repositoryFactory.getLoggingRepository();
+    return repo.updateIfStatus(id, status, data);
   }
 
   findByContactInfo(contactInfo: string): Promise<LogDto[]> {

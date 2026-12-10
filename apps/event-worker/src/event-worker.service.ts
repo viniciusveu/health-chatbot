@@ -1,6 +1,7 @@
 import { LoggingService } from '@app/logging';
-import { QueueClient } from '@app/queue';
+import { OutboxRelay } from '@app/outbox';
 import { EventDataDto, LogDto } from '@app/shared/dtos';
+import { QueuesEnum } from '@app/shared/enums';
 import { Injectable, Logger } from '@nestjs/common';
 
 export interface EmitEventResult {
@@ -14,12 +15,17 @@ export class EventWorkerService {
   private readonly logger = new Logger(EventWorkerService.name);
 
   constructor(
-    private readonly queueClient: QueueClient,
     private readonly loggingService: LoggingService,
+    private readonly outboxRelay: OutboxRelay,
   ) {}
 
   /**
    * Registers and enqueues an external event.
+   *
+   * The event and its message for chatbot-core are saved in one transaction
+   * (transactional outbox), and the outbox relay publishes the message. So
+   * the response only waits for Postgres: with RabbitMQ down, the event is
+   * still accepted and goes out once the broker is back.
    *
    * Integrated systems (CRMs, schedulers) retry webhooks on timeouts, which
    * would send the same WhatsApp to a patient twice. When the caller sends an
@@ -49,11 +55,28 @@ export class EventWorkerService {
 
     let eventId: number;
     try {
-      eventId = await this.loggingService.eventReceived({
-        appointmentId: +data.appointmentId,
-        contextType: event,
-        idempotencyKey: key,
-      });
+      eventId = await this.loggingService.eventReceived(
+        {
+          appointmentId: +data.appointmentId,
+          contextType: event,
+          idempotencyKey: key,
+        },
+        // The fields chatbot-core reads, named one by one: the request body
+        // can carry others (an eventId of its own included), and they must
+        // not reach the queue.
+        (id) => [
+          {
+            queue: QueuesEnum.CHATBOT,
+            pattern: event,
+            payload: {
+              eventId: id,
+              event,
+              appointmentId: data.appointmentId,
+              patientId: data.patientId,
+            } satisfies EventDataDto,
+          },
+        ],
+      );
     } catch (error) {
       // A concurrent delivery with the same key may have been registered
       // first and made this insert hit the unique constraint.
@@ -64,25 +87,8 @@ export class EventWorkerService {
       throw new Error(`Error while emitting event: ${error}`);
     }
 
-    try {
-      // The fields chatbot-core reads, named one by one: the request body can
-      // carry others (an eventId of its own included), and they must not
-      // reach the queue.
-      const payload: EventDataDto = {
-        eventId,
-        event,
-        appointmentId: data.appointmentId,
-        patientId: data.patientId,
-      };
-      await this.queueClient.emit(event, payload);
-    } catch (error) {
-      await this.loggingService.eventFailed({
-        id: eventId,
-        msgError: `${error}`,
-      });
-      throw new Error(`Error while emitting event: ${error}`);
-    }
-
+    // Publishes now instead of at the relay's next poll.
+    this.outboxRelay.nudge();
     return { eventId, duplicate: false };
   }
 

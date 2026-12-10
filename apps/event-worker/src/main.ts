@@ -5,15 +5,15 @@ import { MicroserviceOptions, Transport } from '@nestjs/microservices';
 import { LoggingInterceptor } from '@app/logging/logging.interceptor';
 import { RedactedExceptionFilter } from '@app/logging/redacted-exception.filter';
 import { QueuesEnum } from '@app/shared/enums';
-import {
-  generateQueueOptions,
-  INTEGRATIONS_QUEUE_TTL_MS,
-} from '@app/shared/helpers';
+import { queueOptionsFor } from '@app/shared/helpers';
 
 async function bootstrap() {
   // rawBody keeps the exact bytes HubSpot signed (see HubSpotSignatureGuard).
   const app = await NestFactory.create(EventWorkerModule, { rawBody: true });
   app.useGlobalPipes(new ValidationPipe());
+  // On SIGTERM (docker compose down, a deploy), lets the outbox relay finish
+  // its current batch and closes the connections before the process exits.
+  app.enableShutdownHooks();
 
   // Hybrid app: HTTP for inbound webhooks, RabbitMQ for chatbot events that
   // must reach the CRM (outbound integrations).
@@ -21,10 +21,7 @@ async function bootstrap() {
     {
       transport: Transport.RMQ,
       options: {
-        ...generateQueueOptions(
-          QueuesEnum.INTEGRATIONS,
-          INTEGRATIONS_QUEUE_TTL_MS,
-        ),
+        ...queueOptionsFor(QueuesEnum.INTEGRATIONS),
         // One event at a time, acknowledged by the handler when it is done
         // (HubSpotFeedbackController): a backlog reaches HubSpot at a pace its
         // rate limits accept, and two ratings for the same appointment are

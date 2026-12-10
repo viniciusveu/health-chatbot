@@ -36,7 +36,7 @@ flowchart LR
     LLM[LLM API<br/>Gemini, Claude or OpenAI]
 
     HS -- "deal stage webhook (signed)" --> EW
-    EW -- chatbot_queue --> MQ
+    EW -- "chatbot_queue (via outbox)" --> MQ
     MQ --> CC
     CC -- message_worker_queue --> MQ
     MQ --> MW
@@ -100,6 +100,13 @@ sequenceDiagram
 **Reliability**
 - Idempotency keys backed by a unique column. HubSpot and Twilio retries never trigger a second
   message.
+- Transactional outbox for incoming events. event-worker saves the event and its message for
+  chatbot-core in one Postgres transaction, and a relay publishes it to RabbitMQ. A webhook is
+  accepted even while the broker is down, and its message goes out once the broker is back.
+  The relay claims a batch with `FOR UPDATE SKIP LOCKED` and a lease, then publishes outside
+  any transaction, so several replicas can run it; a failed publish is retried with exponential
+  backoff. Delivery is at least once, so chatbot-core claims each event with a conditional
+  update and skips a second copy.
 - Twilio sends are retried with exponential backoff and full jitter, but only on errors where
   the message certainly was not sent (429, 503, connection refused). The Messages API has no
   idempotency key, so a blind retry could text a patient twice.
@@ -195,6 +202,7 @@ libs/
   database/         Prisma and Knex repositories
   hubspot/          HubSpot CRM client with retries
   logging/          message log and idempotency keys
+  outbox/           relay that publishes the transactional outbox to RabbitMQ
   queue/            RabbitMQ client
   shared/           DTOs, enums and helpers shared across services
 knowledge-base/     clinic documents the assistant answers from, plus the evaluation set
@@ -203,9 +211,11 @@ docs/               integration guides
 
 ## Known limitations and next steps
 
-- **Outbox pattern.** A service publishes an event after writing to the database. A broker
-  outage between those two steps loses the event: the HubSpot rating sync, for example, is
-  only logged. A transactional outbox would close that gap.
+- **Outbox for the other flows.** Events from the REST API and HubSpot already go through the
+  outbox. chatbot-core (outgoing messages, the rating for HubSpot) and message-worker (incoming
+  WhatsApp) still publish right after writing to the database, so a broker outage between those
+  two steps loses that message: the HubSpot rating sync, for example, is only logged. They are
+  next. The outbox needs `DB_TYPE=prisma`: with Knex, event-worker does not start.
 - **Most Nest consumers auto-acknowledge** (Nest's RabbitMQ default), and their messages
   expire after 120 s without a dead-letter consumer, so a long outage of a Nest service drops
   what was waiting for it. The Python assistant and the HubSpot write-back already use manual

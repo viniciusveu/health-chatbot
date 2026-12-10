@@ -49,6 +49,12 @@
       "@app/logging/*": [
         "./libs/logging/src/*"
       ],
+      "@app/outbox": [
+        "./libs/outbox/src"
+      ],
+      "@app/outbox/*": [
+        "./libs/outbox/src/*"
+      ],
       "@app/queue": [
         "./libs/queue/src"
       ],
