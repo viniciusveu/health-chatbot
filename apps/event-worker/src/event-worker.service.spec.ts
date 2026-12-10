@@ -1,7 +1,8 @@
 import { EventWorkerService } from './event-worker.service';
-import { ContextOptions } from '@app/shared/enums';
+import { ContextOptions, QueuesEnum } from '@app/shared/enums';
 import { EventDataDto } from '@app/shared/dtos';
-import { QueueClient } from '@app/queue';
+import type { OutboxFor } from '@app/database';
+import { OutboxRelay } from '@app/outbox';
 import { Test, TestingModule } from '@nestjs/testing';
 import { LoggingService } from '@app/logging';
 import { Logger } from '@nestjs/common';
@@ -11,11 +12,16 @@ jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
 describe('EventWorkerService', () => {
   let eventWorkerService: EventWorkerService;
 
-  const queueClient = { emit: jest.fn() };
+  const outboxRelay = { nudge: jest.fn() };
   const loggingService = {
     eventReceived: jest.fn(),
-    eventFailed: jest.fn(),
     findByIdempotencyKey: jest.fn(),
+  };
+
+  /** The outbox messages emitEvent saved with the event that got `id`. */
+  const outboxFor = (id: number) => {
+    const build: OutboxFor = loggingService.eventReceived.mock.calls[0][1];
+    return build(id);
   };
 
   const data: EventDataDto = {
@@ -26,15 +32,13 @@ describe('EventWorkerService', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
-    queueClient.emit.mockResolvedValue(undefined);
     loggingService.eventReceived.mockResolvedValue(1);
-    loggingService.eventFailed.mockResolvedValue(undefined);
     loggingService.findByIdempotencyKey.mockResolvedValue(null);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         EventWorkerService,
-        { provide: QueueClient, useValue: queueClient },
+        { provide: OutboxRelay, useValue: outboxRelay },
         { provide: LoggingService, useValue: loggingService },
       ],
     }).compile();
@@ -47,18 +51,25 @@ describe('EventWorkerService', () => {
   });
 
   describe('emitEvent', () => {
-    it('should register and emit the event', async () => {
+    it('saves the event with its message for chatbot-core and nudges the relay', async () => {
       const result = await eventWorkerService.emitEvent(data);
 
-      expect(loggingService.eventReceived).toHaveBeenCalledWith({
-        appointmentId: 456,
-        contextType: data.event,
-        idempotencyKey: undefined,
-      });
-      expect(queueClient.emit).toHaveBeenCalledWith(data.event, {
-        eventId: 1,
-        ...data,
-      });
+      expect(loggingService.eventReceived).toHaveBeenCalledWith(
+        {
+          appointmentId: 456,
+          contextType: data.event,
+          idempotencyKey: undefined,
+        },
+        expect.any(Function),
+      );
+      expect(outboxFor(1)).toEqual([
+        {
+          queue: QueuesEnum.CHATBOT,
+          pattern: data.event,
+          payload: { eventId: 1, ...data },
+        },
+      ]);
+      expect(outboxRelay.nudge).toHaveBeenCalledTimes(1);
       expect(result).toEqual({ eventId: 1, duplicate: false });
     });
 
@@ -67,8 +78,8 @@ describe('EventWorkerService', () => {
 
       await eventWorkerService.emitEvent(body as EventDataDto);
 
-      expect(queueClient.emit).toHaveBeenCalledWith(data.event, {
-        eventId: 1,
+      expect(outboxFor(7)[0].payload).toEqual({
+        eventId: 7,
         event: data.event,
         appointmentId: data.appointmentId,
         patientId: data.patientId,
@@ -96,19 +107,7 @@ describe('EventWorkerService', () => {
       await expect(eventWorkerService.emitEvent(data)).rejects.toThrow(
         'Error while emitting event: Error: db down',
       );
-      expect(queueClient.emit).not.toHaveBeenCalled();
-    });
-
-    it('should mark the event as failed when the queue rejects it', async () => {
-      queueClient.emit.mockRejectedValueOnce(new Error('broker unavailable'));
-
-      await expect(eventWorkerService.emitEvent(data)).rejects.toThrow(
-        'Error while emitting event',
-      );
-      expect(loggingService.eventFailed).toHaveBeenCalledWith({
-        id: 1,
-        msgError: 'Error: broker unavailable',
-      });
+      expect(outboxRelay.nudge).not.toHaveBeenCalled();
     });
   });
 
@@ -121,6 +120,7 @@ describe('EventWorkerService', () => {
       );
       expect(loggingService.eventReceived).toHaveBeenCalledWith(
         expect.objectContaining({ idempotencyKey: 'event:crm-evt-1' }),
+        expect.any(Function),
       );
     });
 
@@ -134,7 +134,7 @@ describe('EventWorkerService', () => {
 
       expect(result).toEqual({ eventId: 42, duplicate: true });
       expect(loggingService.eventReceived).not.toHaveBeenCalled();
-      expect(queueClient.emit).not.toHaveBeenCalled();
+      expect(outboxRelay.nudge).not.toHaveBeenCalled();
     });
 
     it('should treat a concurrent delivery that hit the unique constraint as duplicate', async () => {
@@ -150,7 +150,7 @@ describe('EventWorkerService', () => {
       const result = await eventWorkerService.emitEvent(data, 'crm-evt-1');
 
       expect(result).toEqual({ eventId: 42, duplicate: true });
-      expect(queueClient.emit).not.toHaveBeenCalled();
+      expect(outboxRelay.nudge).not.toHaveBeenCalled();
     });
 
     it('should rethrow when registering fails for another reason', async () => {

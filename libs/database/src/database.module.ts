@@ -8,6 +8,8 @@ import { LoggingRepositoryPrisma } from './repositories/logging/logging.reposito
 import { LoggingRepositoryKnex } from './repositories/logging/logging.repository.knex';
 import { FeedbackRepositoryPrisma } from './repositories/feedback/feedback.repository.prisma';
 import { FeedbackRepositoryKnex } from './repositories/feedback/feedback.repository.knex';
+import { OutboxRepositoryPrisma } from './repositories/outbox/outbox.repository.prisma';
+import { OutboxRepositoryKnex } from './repositories/outbox/outbox.repository.knex';
 
 @Module({
   providers: [
@@ -46,12 +48,21 @@ import { FeedbackRepositoryKnex } from './repositories/feedback/feedback.reposit
       },
       inject: [PrismaService, KnexService],
     },
+    {
+      provide: 'OutboxRepository',
+      useFactory: (prisma: PrismaService) =>
+        process.env.DB_TYPE === 'prisma'
+          ? new OutboxRepositoryPrisma(prisma)
+          : new OutboxRepositoryKnex(),
+      inject: [PrismaService],
+    },
     RepositoryFactory,
   ],
   exports: [
     'AppointmentRepository',
     'LoggingRepository',
     'FeedbackRepository',
+    'OutboxRepository',
     RepositoryFactory,
   ],
 })

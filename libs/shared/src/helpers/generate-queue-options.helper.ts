@@ -1,3 +1,5 @@
+import { QueuesEnum } from '../enums/queues.enum';
+
 /**
  * TTL of integrations_queue. A rating for the CRM is still worth delivering
  * days later, so it outlives a long event-worker outage instead of the 2
@@ -25,4 +27,15 @@ export function generateQueueOptions(
       },
     },
   };
+}
+
+/**
+ * Options for `queue` with the TTL every app declares it with. RabbitMQ
+ * refuses to redeclare a queue with other arguments (PRECONDITION_FAILED),
+ * so code that publishes to any queue, like the outbox relay, uses this.
+ */
+export function queueOptionsFor(queue: string): Record<string, any> {
+  return queue === QueuesEnum.INTEGRATIONS
+    ? generateQueueOptions(queue, INTEGRATIONS_QUEUE_TTL_MS)
+    : generateQueueOptions(queue);
 }

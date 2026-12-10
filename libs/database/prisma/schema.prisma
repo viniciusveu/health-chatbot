@@ -126,3 +126,27 @@ model Appointment_Details {
   details        Json?
   Appointment    Appointment @relation(fields: [appointment_id], references: [id])
 }
+
+/// Transactional outbox: a message for RabbitMQ, written in the same
+/// transaction as the change that produced it, so the change and the message
+/// are saved together or not at all. The outbox relay (libs/outbox) publishes
+/// pending rows in id order and sets publishedAt; a failed publish is retried
+/// later with backoff. Delivery is at least once: consumers deduplicate.
+model OutboxMessage {
+  id          Int       @id @default(autoincrement())
+  /// RabbitMQ queue (QueuesEnum) and Nest event pattern
+  queue       String
+  pattern     String
+  payload     Json
+  /// timestamptz: the relay compares these with now(), which must not
+  /// depend on the session's time zone
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Not before this time: pushed forward after each failed attempt
+  availableAt DateTime  @default(now()) @map("available_at") @db.Timestamptz(3)
+  publishedAt DateTime? @map("published_at") @db.Timestamptz(3)
+  attempts    Int       @default(0)
+  /// The last failure, by error class and code only (no payload data)
+  lastError   String?   @map("last_error")
+
+  @@index([publishedAt, availableAt])
+}

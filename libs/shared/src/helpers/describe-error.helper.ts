@@ -13,10 +13,24 @@ export function describeError(error: unknown): string {
   // A short chain: causes can be circular.
   for (let depth = 0; depth < 4; depth++) {
     names.push(nameOf(current));
-    if (!(current instanceof Error) || current.cause === undefined) break;
-    current = current.cause;
+    const cause = causeOf(current);
+    if (cause === undefined) break;
+    current = cause;
   }
   return names.join(' <- ');
+}
+
+/**
+ * An Error's cause, or the error a plain object wraps: amqp-connection-manager
+ * reports a lost connection as `{ err, url }`, and the Nest RabbitMQ client
+ * rejects with that object.
+ */
+function causeOf(error: unknown): unknown {
+  if (error instanceof Error) return error.cause;
+  if (typeof error === 'object' && error !== null && 'err' in error) {
+    return (error as { err: unknown }).err;
+  }
+  return undefined;
 }
 
 /**

@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { LoggingRepository } from './logging.repository';
 import { LogDto } from '@app/shared/dtos';
 import { LogType, LogStatus } from '@app/shared/enums';
+import type { OutboxFor } from '@app/database';
 
 @Injectable()
 export class LoggingService {
@@ -21,12 +22,16 @@ export class LoggingService {
     return this.loggingRepository.findByIdempotencyKey(idempotencyKey);
   }
 
-  async eventReceived({
-    appointmentId,
-    contextType,
-    msgError,
-    idempotencyKey,
-  }: Partial<LogDto>): Promise<number> {
+  /**
+   * Registers an incoming event. With `outbox`, the messages it builds from
+   * the new event id are saved in the same transaction, and the outbox relay
+   * publishes them: the event is never saved without its messages, nor
+   * published without being saved.
+   */
+  async eventReceived(
+    { appointmentId, contextType, msgError, idempotencyKey }: Partial<LogDto>,
+    outbox?: OutboxFor,
+  ): Promise<number> {
     try {
       const logToCreate: any = {
         type: LogType.INFO,
@@ -45,11 +50,27 @@ export class LoggingService {
         logToCreate.type = LogType.ERROR;
       }
 
-      const logCreatedId = await this.loggingRepository.create(logToCreate);
+      const logCreatedId = await this.loggingRepository.create(
+        logToCreate,
+        outbox,
+      );
       return logCreatedId;
     } catch (error) {
       throw new Error(error, { cause: error });
     }
+  }
+
+  /**
+   * Claims a received event for processing. The outbox delivers at least
+   * once, so the same event can arrive twice (say, the broker took a
+   * publish but its confirmation timed out). Only the first delivery gets
+   * true; the update is a single conditional statement, so two copies
+   * handled at the same time cannot both get it.
+   */
+  async claimEvent(id: number): Promise<boolean> {
+    return this.loggingRepository.updateIfStatus(id, LogStatus.EVENT_RECEIVED, {
+      status: LogStatus.EVENT_PROCESSING,
+    });
   }
 
   async eventProcessed({

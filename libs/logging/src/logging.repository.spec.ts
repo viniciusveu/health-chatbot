@@ -13,6 +13,7 @@ describe('LoggingRepository', () => {
     mockLoggingRepository = {
       create: jest.fn(),
       update: jest.fn(),
+      updateIfStatus: jest.fn(),
       findByContactInfo: jest.fn(),
       findByIdempotencyKey: jest.fn(),
     };
@@ -52,6 +53,35 @@ describe('LoggingRepository', () => {
 
       expect(mockLoggingRepository.create).toHaveBeenCalledWith(data);
       expect(result).toBe(1);
+    });
+
+    it('passes the outbox messages along', async () => {
+      const outbox = jest.fn();
+      (mockLoggingRepository.create as jest.Mock).mockResolvedValue(1);
+
+      await repository.create({ appointmentId: 1 }, outbox);
+
+      expect(mockLoggingRepository.create).toHaveBeenCalledWith(
+        { appointmentId: 1 },
+        outbox,
+      );
+    });
+  });
+
+  describe('updateIfStatus', () => {
+    it('returns whether the repository updated the row', async () => {
+      (mockLoggingRepository.updateIfStatus as jest.Mock).mockResolvedValue(
+        true,
+      );
+
+      await expect(
+        repository.updateIfStatus(1, 'event_received', {}),
+      ).resolves.toBe(true);
+      expect(mockLoggingRepository.updateIfStatus).toHaveBeenCalledWith(
+        1,
+        'event_received',
+        {},
+      );
     });
   });
 

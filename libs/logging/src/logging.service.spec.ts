@@ -15,6 +15,7 @@ describe('LoggingService', () => {
     mockLoggingRepository = {
       create: jest.fn(),
       update: jest.fn(),
+      updateIfStatus: jest.fn(),
       findByIdempotencyKey: jest.fn(),
     };
 
@@ -98,6 +99,44 @@ describe('LoggingService', () => {
       );
 
       await expect(service.eventReceived(logData)).rejects.toThrow(Error);
+    });
+
+    it('hands the outbox messages to the repository, to save in the same transaction', async () => {
+      const outbox = jest.fn();
+      (mockLoggingRepository.create as jest.Mock).mockResolvedValue(1);
+
+      await service.eventReceived(
+        { appointmentId: 1, contextType: ContextOptions.APPOINTMENT_CREATED },
+        outbox,
+      );
+
+      expect(mockLoggingRepository.create).toHaveBeenCalledWith(
+        expect.objectContaining({ status: LogStatus.EVENT_RECEIVED }),
+        outbox,
+      );
+    });
+  });
+
+  describe('claimEvent', () => {
+    it('moves the event from received to processing, only if still received', async () => {
+      (mockLoggingRepository.updateIfStatus as jest.Mock).mockResolvedValue(
+        true,
+      );
+
+      await expect(service.claimEvent(7)).resolves.toBe(true);
+      expect(mockLoggingRepository.updateIfStatus).toHaveBeenCalledWith(
+        7,
+        LogStatus.EVENT_RECEIVED,
+        { status: LogStatus.EVENT_PROCESSING },
+      );
+    });
+
+    it('refuses an event that was already claimed', async () => {
+      (mockLoggingRepository.updateIfStatus as jest.Mock).mockResolvedValue(
+        false,
+      );
+
+      await expect(service.claimEvent(7)).resolves.toBe(false);
     });
   });
 

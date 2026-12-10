@@ -45,6 +45,16 @@ describe('describeError', () => {
     expect(describeError(wrapped)).toBe('Error <- Error P1001');
   });
 
+  it('follows the error inside a RabbitMQ disconnect event', () => {
+    const refused = Object.assign(new Error('connect ECONNREFUSED'), {
+      code: 'ECONNREFUSED',
+    });
+
+    expect(
+      describeError({ err: refused, url: 'amqp://user:secret@broker' }),
+    ).toBe('object <- Error ECONNREFUSED');
+  });
+
   it('stops on a circular cause', () => {
     const error = new Error('x');
     error.cause = error;

@@ -6,6 +6,10 @@ import { MessageReceivedUseCase } from '../../application/use-cases/message-rece
 import { EventDataDto, type ReceivedMessageDto } from '@app/shared/dtos';
 import { ContextOptions } from '@app/shared/enums';
 import { GetAppointmentFeedbackUseCase } from '../../application/use-cases/get-appointment-feedback.use-case';
+import { LoggingService } from '@app/logging';
+import { Logger } from '@nestjs/common';
+
+jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
 
 describe('ChatbotController', () => {
   let chatbotController: ChatbotController;
@@ -14,8 +18,12 @@ describe('ChatbotController', () => {
   let appointmentCreatedUseCase: AppointmentCreatedUseCase;
   let messageReceivedUseCase: MessageReceivedUseCase;
   let getAppointmentFeedbackUseCase: GetAppointmentFeedbackUseCase;
+  const loggingService = { claimEvent: jest.fn() };
 
   beforeEach(async () => {
+    jest.clearAllMocks();
+    loggingService.claimEvent.mockResolvedValue(true);
+
     const app: TestingModule = await Test.createTestingModule({
       controllers: [ChatbotController],
       providers: [
@@ -43,6 +51,7 @@ describe('ChatbotController', () => {
             execute: jest.fn(),
           },
         },
+        { provide: LoggingService, useValue: loggingService },
       ],
     }).compile();
 
@@ -86,21 +95,60 @@ describe('ChatbotController', () => {
   describe('appointmentCreated', () => {
     it('should call appointmentCreatedUseCase.execute with the correct message', async () => {
       const message: EventDataDto = {
+        eventId: 7,
         event: ContextOptions.APPOINTMENT_CREATED,
         appointmentId: 'some id',
       };
       await chatbotController.appointmentCreated(message);
+      expect(loggingService.claimEvent).toHaveBeenCalledWith(7);
       expect(appointmentCreatedUseCase.execute).toHaveBeenCalledWith(message);
+    });
+  });
+
+  describe('events delivered more than once', () => {
+    const message: EventDataDto = {
+      eventId: 7,
+      event: ContextOptions.APPOINTMENT_CREATED,
+      appointmentId: '1',
+    };
+
+    it('skips an event another delivery already claimed', async () => {
+      loggingService.claimEvent.mockResolvedValue(false);
+
+      await chatbotController.appointmentCreated(message);
+      await chatbotController.confirmAppointment(message);
+      await chatbotController.getAppointmentFeedback(message);
+
+      expect(loggingService.claimEvent).toHaveBeenCalledTimes(3);
+      expect(appointmentCreatedUseCase.execute).not.toHaveBeenCalled();
+      expect(confirmAppointmentUseCase.execute).not.toHaveBeenCalled();
+      expect(getAppointmentFeedbackUseCase.execute).not.toHaveBeenCalled();
+    });
+
+    it('skips an event without a valid eventId, without touching the log', async () => {
+      await chatbotController.appointmentCreated({
+        ...message,
+        eventId: undefined,
+      });
+      await chatbotController.appointmentCreated({
+        ...message,
+        eventId: '7' as unknown as number,
+      });
+
+      expect(loggingService.claimEvent).not.toHaveBeenCalled();
+      expect(appointmentCreatedUseCase.execute).not.toHaveBeenCalled();
     });
   });
 
   describe('confirmAppointment', () => {
     it('should call confirmAppointmentUseCase.execute with the correct message', async () => {
       const message: EventDataDto = {
-        event: ContextOptions.APPOINTMENT_CREATED,
+        eventId: 8,
+        event: ContextOptions.CONFIRM_APPOINTMENT,
         appointmentId: 'some id',
       };
       await chatbotController.confirmAppointment(message);
+      expect(loggingService.claimEvent).toHaveBeenCalledWith(8);
       expect(confirmAppointmentUseCase.execute).toHaveBeenCalledWith(message);
     });
   });
@@ -108,10 +156,12 @@ describe('ChatbotController', () => {
   describe('getAppointmentFeedback', () => {
     it('should call getAppointmentFeedbackUseCase.execute with the correct message', async () => {
       const message: EventDataDto = {
+        eventId: 9,
         event: ContextOptions.COLLECT_FEEDBACK,
         appointmentId: 'some id',
       };
       await chatbotController.getAppointmentFeedback(message);
+      expect(loggingService.claimEvent).toHaveBeenCalledWith(9);
       expect(getAppointmentFeedbackUseCase.execute).toHaveBeenCalledWith(
         message,
       );
