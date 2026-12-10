@@ -4,9 +4,7 @@ import { KnexService } from '../../knex.service';
 import { AppointmentStatus } from '@app/shared/enums';
 
 @Injectable()
-export class AppointmentRepositoryKnex
-  implements AppointmentRepositoryInterface
-{
+export class AppointmentRepositoryKnex implements AppointmentRepositoryInterface {
   constructor(private readonly knexService: KnexService) {}
 
   async getAppointmentById(appointmentId: string) {

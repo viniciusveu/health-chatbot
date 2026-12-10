@@ -4,9 +4,7 @@ import { AppointmentRepositoryInterface } from './appointment.repository.interfa
 import { AppointmentStatus } from '@app/shared/enums/appointment-status.enum';
 
 @Injectable()
-export class AppointmentRepositoryPrisma
-  implements AppointmentRepositoryInterface
-{
+export class AppointmentRepositoryPrisma implements AppointmentRepositoryInterface {
   constructor(private readonly prisma: PrismaService) {}
 
   async getAppointmentById(appointmentId: string) {
