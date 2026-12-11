@@ -45,7 +45,7 @@ public sealed class ExportedSpanCollection : ICollection<Activity>
     /// The first span that matches. A server span ends just after its
     /// response is sent, so it can arrive a moment after the client has it.
     /// </summary>
-    public async Task<Activity> WaitForAsync(Func<Activity, bool> match)
+    public async Task<Activity> WaitForAsync(Func<Activity, bool> match, CancellationToken cancellationToken)
     {
         for (var attempt = 0; attempt < 50; attempt++)
         {
@@ -54,7 +54,7 @@ public sealed class ExportedSpanCollection : ICollection<Activity>
                 return span;
             }
 
-            await Task.Delay(20);
+            await Task.Delay(20, cancellationToken);
         }
 
         throw new TimeoutException("No exported span matched.");
