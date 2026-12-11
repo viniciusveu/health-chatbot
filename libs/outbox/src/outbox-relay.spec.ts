@@ -1,7 +1,21 @@
 import { Logger } from '@nestjs/common';
-import { ClientProxy } from '@nestjs/microservices';
-import { ROOT_CONTEXT, TraceFlags, context, trace } from '@opentelemetry/api';
+import { ClientProxy, RmqRecord } from '@nestjs/microservices';
+import {
+  ROOT_CONTEXT,
+  SpanKind,
+  SpanStatusCode,
+  TraceFlags,
+  context,
+  propagation,
+  trace,
+} from '@opentelemetry/api';
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks';
+import { W3CTraceContextPropagator } from '@opentelemetry/core';
+import {
+  InMemorySpanExporter,
+  SimpleSpanProcessor,
+  TracerProvider,
+} from '@opentelemetry/sdk-trace';
 import { NEVER, Subject, of, throwError } from 'rxjs';
 import type {
   OutboxRepositoryInterface,
@@ -24,6 +38,7 @@ const message = (
   pattern: 'appointment-created',
   payload: { eventId: id, contact: '5511999990000' },
   attempts: 0,
+  traceContext: null,
   leaseToken: 'lease-1',
 });
 
@@ -110,7 +125,7 @@ describe('OutboxRelay', () => {
       expect(chatbot.emit).toHaveBeenCalledTimes(2);
       expect(chatbot.emit).toHaveBeenCalledWith(
         'appointment-created',
-        message(1).payload,
+        expect.objectContaining({ data: message(1).payload }),
       );
       expect(integrations.emit).toHaveBeenCalledTimes(1);
       expect(outbox.markPublished.mock.calls).toEqual([[1], [2], [3]]);
@@ -319,10 +334,11 @@ describe('OutboxRelay', () => {
       const outbox = buildOutbox([full, [message(99)]]);
       // The last message of the batch is still being published...
       const confirmation = new Subject<void>();
-      const emit = jest.fn((_pattern, payload: { eventId: number }) =>
-        payload.eventId === OUTBOX_RELAY.batchSize
-          ? confirmation
-          : of(undefined),
+      const emit = jest.fn(
+        (_pattern, record: RmqRecord<{ eventId: number }>) =>
+          record.data.eventId === OUTBOX_RELAY.batchSize
+            ? confirmation
+            : of(undefined),
       );
       const { relay } = buildRelay(outbox, [buildClient(emit)]);
       relay.onApplicationBootstrap();
@@ -416,6 +432,123 @@ describe('OutboxRelay', () => {
       await jest.advanceTimersByTimeAsync(OUTBOX_RELAY.pollIntervalMs);
 
       expect(outbox.claimDue).not.toHaveBeenCalled();
+    });
+  });
+  describe('tracing', () => {
+    const exporter = new InMemorySpanExporter();
+    // A request's trace, as saveOutbox stores it
+    const saved = {
+      traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+      spanId: '00f067aa0ba902b7',
+    };
+    const traced = (id: number) => ({
+      ...message(id),
+      traceContext: {
+        traceparent: `00-${saved.traceId}-${saved.spanId}-01`,
+      },
+    });
+    const recordOf = (client: ReturnType<typeof buildClient>) =>
+      client.emit.mock.calls[0][1] as RmqRecord;
+    const headersOf = (client: ReturnType<typeof buildClient>) =>
+      recordOf(client).options?.headers;
+
+    beforeAll(() => {
+      context.setGlobalContextManager(new AsyncLocalStorageContextManager());
+      propagation.setGlobalPropagator(new W3CTraceContextPropagator());
+      trace.setGlobalTracerProvider(
+        new TracerProvider({
+          spanProcessors: [new SimpleSpanProcessor({ exporter })],
+        }),
+      );
+    });
+    afterAll(() => {
+      trace.disable();
+      propagation.disable();
+      context.disable();
+    });
+    beforeEach(() => exporter.reset());
+
+    it('publishes in a PRODUCER span that continues the trace saved with the message', async () => {
+      const client = buildClient();
+      const { relay } = buildRelay(buildOutbox([[traced(1)]]), [client]);
+
+      await relay.runPass();
+
+      const [span] = exporter.getFinishedSpans();
+      expect(span.name).toBe('send chatbot_queue');
+      expect(span.kind).toBe(SpanKind.PRODUCER);
+      expect(span.spanContext().traceId).toBe(saved.traceId);
+      expect(span.parentSpanContext?.spanId).toBe(saved.spanId);
+      expect(span.attributes).toEqual({
+        'messaging.system': 'rabbitmq',
+        'messaging.operation.type': 'send',
+        'messaging.operation.name': 'send',
+        'messaging.destination.name': 'chatbot_queue',
+        'messaging.rabbitmq.destination.routing_key': 'chatbot_queue',
+        'chatbot.message.pattern': 'appointment-created',
+        'chatbot.outbox.message.id': 1,
+        'chatbot.outbox.attempt': 1,
+      });
+      // A record, which Nest's client takes apart: the payload goes in the
+      // body as before, the options in the AMQP properties.
+      expect(recordOf(client)).toBeInstanceOf(RmqRecord);
+      expect(recordOf(client).data).toEqual(message(1).payload);
+      // The consumer continues from this span.
+      expect(headersOf(client)).toEqual({
+        traceparent: `00-${saved.traceId}-${span.spanContext().spanId}-01`,
+      });
+    });
+
+    it('names the error a connection failure wraps', async () => {
+      // amqp-connection-manager rejects with a plain object around the error
+      const failing = buildClient(
+        jest.fn().mockReturnValue(
+          throwError(() => ({
+            err: Object.assign(new Error('connect ECONNREFUSED'), {
+              code: 'ECONNREFUSED',
+            }),
+            url: 'amqp://rabbitmq',
+          })),
+        ),
+      );
+      const { relay } = buildRelay(buildOutbox([[traced(1)]]), [failing]);
+
+      await relay.runPass();
+
+      const [span] = exporter.getFinishedSpans();
+      expect(span.attributes['error.type']).toBe('Error ECONNREFUSED');
+    });
+
+    it('starts a trace for a message saved outside one', async () => {
+      const client = buildClient();
+      const { relay } = buildRelay(buildOutbox([[message(1)]]), [client]);
+
+      await relay.runPass();
+
+      const [span] = exporter.getFinishedSpans();
+      expect(span.parentSpanContext).toBeUndefined();
+      expect(headersOf(client)?.traceparent).toContain(
+        span.spanContext().traceId,
+      );
+    });
+
+    it('marks the span of a failed publish, without the message', async () => {
+      const failing = buildClient(
+        jest.fn().mockReturnValue(throwError(() => new Error('nack'))),
+      );
+      const { relay } = buildRelay(buildOutbox([[traced(1)]]), [failing]);
+
+      await relay.runPass();
+
+      const [span] = exporter.getFinishedSpans();
+      expect(span.status).toEqual({
+        code: SpanStatusCode.ERROR,
+        message: 'Error',
+      });
+      expect(span.attributes['error.type']).toBe('Error');
+      expect(
+        JSON.stringify([span.attributes, span.events, span.status]),
+      ).not.toContain('5511999990000');
     });
   });
 });

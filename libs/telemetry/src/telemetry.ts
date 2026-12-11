@@ -1,3 +1,4 @@
+import { W3CTraceContextPropagator } from '@opentelemetry/core';
 import {
   defaultResource,
   resourceFromAttributes,
@@ -63,6 +64,10 @@ export function startTelemetry(
       resourceFromAttributes({ 'service.name': serviceName }),
     ),
     instrumentations: instrumentations(),
+    // The trace context only, without the default W3C baggage: baggage is
+    // free text that callers choose, and would travel with every message
+    // (see propagation.ts).
+    propagators: [new W3CTraceContextPropagator()],
   });
   return true;
 }

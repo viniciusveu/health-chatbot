@@ -133,6 +133,7 @@ CREATE TABLE "OutboxMessage" (
     "queue" TEXT NOT NULL,
     "pattern" TEXT NOT NULL,
     "payload" JSONB NOT NULL,
+    "trace_context" JSONB,
     "created_at" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "available_at" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "published_at" TIMESTAMPTZ(3),

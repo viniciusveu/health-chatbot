@@ -1,4 +1,5 @@
 import { Logger } from '@nestjs/common';
+import { W3CTraceContextPropagator } from '@opentelemetry/core';
 import {
   startNodeSdk,
   type StartSdkFromEnvOptions,
@@ -69,6 +70,16 @@ describe('startTelemetry', () => {
     expect(options.baseResource.attributes['service.name']).toBe(
       'event-worker',
     );
+  });
+
+  it('propagates the W3C trace context only, without baggage', () => {
+    startTelemetry('event-worker', endpoint);
+
+    const options = jest.mocked(startNodeSdk).mock
+      .calls[0][0] as StartSdkFromEnvOptions;
+    expect(options.propagators).toEqual([
+      expect.any(W3CTraceContextPropagator),
+    ]);
   });
 
   it('hooks the ES module loader for express only', () => {

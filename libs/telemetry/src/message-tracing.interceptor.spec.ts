@@ -1,6 +1,13 @@
 import type { CallHandler, ExecutionContext } from '@nestjs/common';
-import { SpanKind, SpanStatusCode, context, trace } from '@opentelemetry/api';
+import {
+  SpanKind,
+  SpanStatusCode,
+  context,
+  propagation,
+  trace,
+} from '@opentelemetry/api';
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks';
+import { W3CTraceContextPropagator } from '@opentelemetry/core';
 import {
   InMemorySpanExporter,
   SimpleSpanProcessor,
@@ -13,6 +20,7 @@ const exporter = new InMemorySpanExporter();
 
 beforeAll(() => {
   context.setGlobalContextManager(new AsyncLocalStorageContextManager());
+  propagation.setGlobalPropagator(new W3CTraceContextPropagator());
   trace.setGlobalTracerProvider(
     new TracerProvider({
       spanProcessors: [new SimpleSpanProcessor({ exporter })],
@@ -21,6 +29,7 @@ beforeAll(() => {
 });
 afterAll(() => {
   trace.disable();
+  propagation.disable();
   context.disable();
 });
 beforeEach(() => exporter.reset());
@@ -28,10 +37,16 @@ beforeEach(() => exporter.reset());
 const payload = { eventId: 7, From: 'whatsapp:+5511999990000', Body: 'sim' };
 
 /** A RabbitMQ delivery as Nest hands it to interceptors */
-function rabbitMqContext(data: unknown = payload): ExecutionContext {
+function rabbitMqContext(
+  data: unknown = payload,
+  headers: Record<string, unknown> = {},
+): ExecutionContext {
   const rmq = {
     getPattern: () => 'message-received',
-    getMessage: () => ({ fields: { routingKey: 'chatbot_queue' } }),
+    getMessage: () => ({
+      fields: { routingKey: 'chatbot_queue' },
+      properties: { headers },
+    }),
   };
   return {
     getType: () => 'rpc',
@@ -70,10 +85,32 @@ describe('MessageTracingInterceptor', () => {
     expect(span.attributes).toEqual({
       'messaging.system': 'rabbitmq',
       'messaging.operation.type': 'process',
+      'messaging.operation.name': 'process',
       'messaging.destination.name': 'chatbot_queue',
+      'messaging.rabbitmq.destination.routing_key': 'chatbot_queue',
       'chatbot.message.pattern': 'message-received',
       'chatbot.event.id': 7,
     });
+  });
+
+  it('continues the trace in the message headers, set by the outbox relay', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const sendSpanId = '00f067aa0ba902b7';
+
+    await lastValueFrom(
+      interceptor.intercept(
+        rabbitMqContext(payload, {
+          traceparent: `00-${traceId}-${sendSpanId}-01`,
+          'claim-retries': 2,
+        }),
+        handler(async () => undefined),
+      ),
+      { defaultValue: undefined },
+    );
+
+    const [span] = exporter.getFinishedSpans();
+    expect(span.spanContext().traceId).toBe(traceId);
+    expect(span.parentSpanContext?.spanId).toBe(sendSpanId);
   });
 
   it('records a failure by its class and code only, and passes it on', async () => {
@@ -94,7 +131,7 @@ describe('MessageTracingInterceptor', () => {
     const [span] = exporter.getFinishedSpans();
     expect(span.status.code).toBe(SpanStatusCode.ERROR);
     expect(span.status.message).not.toContain('5511999990000');
-    expect(span.attributes['error.type']).toBe('Error');
+    expect(span.attributes['error.type']).toBe('Error P2002');
     expect(span.events).toEqual([]);
   });
 

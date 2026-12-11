@@ -6,13 +6,20 @@ import {
   OnApplicationBootstrap,
   OnModuleDestroy,
 } from '@nestjs/common';
-import { ClientProxy } from '@nestjs/microservices';
+import { ClientProxy, RmqRecordBuilder } from '@nestjs/microservices';
+import { ROOT_CONTEXT, SpanKind, trace } from '@opentelemetry/api';
 import { lastValueFrom, timeout } from 'rxjs';
 import type {
   OutboxRepositoryInterface,
   PendingOutboxMessage,
 } from '@app/database';
 import { describeError, stackFrames } from '@app/shared/helpers';
+import {
+  messagingAttributes,
+  recordFailure,
+  tracer,
+} from '@app/telemetry/messaging';
+import { contextFromHeaders, traceHeadersOf } from '@app/telemetry/propagation';
 
 /** Builds the RabbitMQ client for a queue (injectable for tests). */
 export type OutboxClientFactory = (queue: string) => ClientProxy;
@@ -232,22 +239,49 @@ export class OutboxRelay implements OnApplicationBootstrap, OnModuleDestroy {
     this.timer = setTimeout(() => this.inRelayContext(pass), delayMs);
   }
 
+  /**
+   * Publishes in a PRODUCER span that continues the trace saved with the
+   * message (saveOutbox), and sends that span's context in the message's
+   * headers, where the consumer picks it up (MessageTracingInterceptor). So
+   * a request, the messages it causes and the work they cause, across
+   * services, make one trace. Each attempt is a span of its own.
+   */
   private async publish(message: PendingOutboxMessage): Promise<void> {
     const client = this.clientFor(message.queue);
+    const span = tracer().startSpan(
+      `send ${message.queue}`,
+      {
+        kind: SpanKind.PRODUCER,
+        attributes: {
+          ...messagingAttributes('send', message.queue, message.pattern),
+          'chatbot.outbox.message.id': message.id,
+          'chatbot.outbox.attempt': message.attempts + 1,
+        },
+      },
+      contextFromHeaders(message.traceContext),
+    );
     try {
+      const record = new RmqRecordBuilder(message.payload)
+        .setOptions({
+          headers: traceHeadersOf(trace.setSpan(ROOT_CONTEXT, span)),
+        })
+        .build();
       await lastValueFrom(
         client
-          .emit(message.pattern, message.payload)
+          .emit(message.pattern, record)
           .pipe(timeout(OUTBOX_RELAY.publishTimeoutMs)),
         { defaultValue: undefined },
       );
     } catch (error) {
+      recordFailure(span, error);
       // The client may still hold this publish, to send it once it
       // reconnects. Closing it drops the publish, so the message goes out
       // once, on its retry, and not twice. The next publish gets a new client.
       this.clients.delete(message.queue);
       void this.close(client);
       throw error;
+    } finally {
+      span.end();
     }
   }
 

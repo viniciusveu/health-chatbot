@@ -135,13 +135,17 @@ sequenceDiagram
 - Queues are durable and messages persistent, so queued messages survive a broker restart.
 
 **Observability**
-- OpenTelemetry in the Nest services: each webhook, API call and RabbitMQ message is a trace
-  down to its SQL statements (Prisma, through its pg adapter) and the HTTP calls it makes (LLM,
-  Twilio, HubSpot), exported over OTLP to the Aspire dashboard. NestJS 12 is an ES module,
-  which require hooks cannot patch, so express is instrumented through Node 26's in-thread
-  loader hooks (`module.registerHooks`), limited to that one module. Spans hold no message
-  payload, SQL parameter value or query string, since those can carry patients' data, and the
-  outbox relay's polling stays out of the traces.
+- Distributed tracing with OpenTelemetry across the Nest services. A webhook and everything
+  it causes is one trace in the Aspire dashboard: the request, the relay's publish, each
+  consumer's processing in the next service, down to every SQL statement (Prisma, through its
+  pg adapter) and HTTP call (LLM, Twilio, HubSpot). The W3C trace context (never baggage) is
+  saved with each outbox row, in the same transaction. The relay publishes in a span that
+  continues it and puts that span's context in the AMQP headers, where the consumer picks it
+  up. A retried or replayed message continues its original trace.
+- NestJS 12 is an ES module, which require hooks cannot patch, so express is instrumented
+  through Node 26's in-thread loader hooks (`module.registerHooks`), limited to that one module.
+  Spans hold no message payload, SQL parameter value or query string, since those can carry
+  patients' data, and the outbox relay's polling stays out of the traces.
 
 **Security**
 - Twilio (`X-Twilio-Signature`) and HubSpot webhooks are rejected unless correctly signed.
@@ -200,8 +204,9 @@ cp .env.example .env              # fill in GOOGLE_API_KEY and Twilio; HubSpot i
 docker network create chatbot_net # first time only
 docker compose up --build -d -V   # -V: fresh dependencies and Prisma client from the new image
 
-# Create the tables, then add a sample appointment for your own WhatsApp number
-# (area code and number, without +55). The seed prints the appointment id.
+# Create the tables (and again after pulling a schema change), then add a sample
+# appointment for your own WhatsApp number (area code and number, without +55).
+# The seed prints the appointment id.
 docker compose run --rm chatbot-core npx prisma db push
 docker compose run --rm -e SEED_PATIENT_PHONE=11999999999 chatbot-core npx prisma db seed
 
@@ -278,9 +283,8 @@ docs/               integration guides
   queues keep a 120 s TTL, and RabbitMQ keeps a message's expiry when it delivers it again, so
   a consumer that dies after a handler ran for over two minutes leaves an expired message. A
   longer TTL needs the queues recreated.
-- **Traces stop at RabbitMQ.** The request that saves a message and the consumer that handles it
-  are two separate traces: linking them needs the trace context to travel with the message,
-  through the outbox and the queue. The Python assistant exports no telemetry yet.
+- **The Python assistant is not traced yet.** A question it answers ends the trace of the
+  message that asked it, and its reply starts a new one in message-worker.
 - **Conversation state** is derived from the last outbound message. A dedicated conversation
   table would make multi-step flows explicit.
 - **Data protection.** Messages and assistant questions can contain health data (sensitive under
