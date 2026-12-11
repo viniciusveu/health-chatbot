@@ -1,9 +1,11 @@
 using Reporting.Api.Data;
 using Reporting.Api.Reports;
+using Reporting.Api.Telemetry;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddReportingDatabase(builder.Configuration);
+builder.AddReportingTelemetry();
 // The clock is a dependency, so the tests can pin "now" (the default period).
 builder.Services.AddSingleton(TimeProvider.System);
 // Errors are RFC 9457 problem details, without stack traces.

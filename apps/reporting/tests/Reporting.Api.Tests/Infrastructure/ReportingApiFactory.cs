@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Time.Testing;
+using OpenTelemetry.Trace;
 using Testcontainers.PostgreSql;
 
 namespace Reporting.Api.Tests.Infrastructure;
@@ -11,7 +12,8 @@ namespace Reporting.Api.Tests.Infrastructure;
 /// <summary>
 /// The real application, in memory: the same Program, routes, JSON and
 /// EF Core queries, over a real PostgreSQL that Testcontainers starts in
-/// Docker for this test run and removes afterwards. Only the clock is replaced.
+/// Docker for this test run and removes afterwards. Only the clock is
+/// replaced, and the spans are also kept in memory for the tracing tests.
 /// </summary>
 public sealed class ReportingApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
 {
@@ -23,6 +25,9 @@ public sealed class ReportingApiFactory : WebApplicationFactory<Program>, IAsync
     private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder("postgres:17").Build();
 
     private TestDatabase? _database;
+
+    /// <summary>Every span the application exported during the run.</summary>
+    public ExportedSpanCollection Spans { get; } = new();
 
     internal TestDatabase Database =>
         _database ?? throw new InvalidOperationException("The database starts in InitializeAsync.");
@@ -41,6 +46,7 @@ public sealed class ReportingApiFactory : WebApplicationFactory<Program>, IAsync
         {
             services.RemoveAll<TimeProvider>();
             services.AddSingleton<TimeProvider>(new FakeTimeProvider(Now));
+            services.ConfigureOpenTelemetryTracerProvider(tracing => tracing.AddInMemoryExporter(Spans));
         });
     }
 

@@ -138,10 +138,29 @@ services:
       # .NET reads ConnectionStrings:Reporting from this variable (__ is the
       # section separator). The service opens every session read-only.
       - ConnectionStrings__Reporting=Host=postgres;Port=5432;Database=health_chatbot;Username=postgres;Password=postgres
+      # Traces, metrics and logs over OTLP (gRPC) to the dashboard below.
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://aspire-dashboard:18889
     networks:
       - chatbot_net
     depends_on:
       - postgres
+
+  # OpenTelemetry dashboard (traces, metrics, structured logs), at
+  # http://localhost:18888. The telemetry stays inside the container and is
+  # lost when it is removed. Dashboard and API are open without a login, so
+  # the ports only listen on this machine: local development only.
+  aspire-dashboard:
+    container_name: aspire-dashboard
+    image: mcr.microsoft.com/aspire/dashboard:17.0
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:18888:18888" # the dashboard
+      - "127.0.0.1:4317:18889" # OTLP over gRPC, for services run outside Docker
+      - "127.0.0.1:4318:18890" # OTLP over HTTP
+    environment:
+      - ASPIRE_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS=true
+    networks:
+      - chatbot_net
 
 volumes:
   postgres_data:
