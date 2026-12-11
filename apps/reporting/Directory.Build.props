@@ -1,0 +1,18 @@
+<Project>
+  <!-- Settings shared by every project in the solution. -->
+  <PropertyGroup>
+    <!-- .NET 10 is the current LTS release (supported until November 2028). -->
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- A warning is a bug report the compiler already wrote: fail the build. -->
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <!-- No culture-specific behaviour, and no ICU in the (chiseled) image. -->
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- packages.lock.json, the NuGet counterpart of package-lock.json: CI
+         restores with locked mode, so a transitive update never sneaks in. -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+</Project>

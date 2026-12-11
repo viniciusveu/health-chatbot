@@ -1,0 +1,5 @@
+# Local builds and test output stay out of the image's build context.
+**/bin
+**/obj
+**/TestResults
+tests
