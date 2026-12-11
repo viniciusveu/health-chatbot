@@ -3,6 +3,8 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { GetAppointmentFeedbackUseCase } from './get-appointment-feedback.use-case'; // Import the target use case
 import { AppointmentRepository } from '../../infrastructure/repositories/appointment.repository';
 import { LoggingService } from '@app/logging';
+import { AppointmentStatus } from '@app/shared/enums';
+import { FeedbackRepository } from '../../infrastructure/repositories/feedback.repository';
 import { OutboxRelay } from '@app/outbox';
 import { TextGenerator } from '../ports/text-generator.port';
 import { EventDataDto, MessageDataDto } from '@app/shared/dtos';
@@ -19,6 +21,11 @@ const mockAppointmentRepository = {
 
 const mockLoggingService = {
   eventProcessed: jest.fn(),
+  eventSkipped: jest.fn(),
+};
+
+const mockFeedbackRepository = {
+  hasAppointmentFeedback: jest.fn(),
 };
 
 const mockOutboxRelay = {
@@ -42,6 +49,7 @@ describe('GetAppointmentFeedbackUseCase', () => {
   beforeEach(async () => {
     // Reset mocks before each test
     jest.clearAllMocks();
+    mockFeedbackRepository.hasAppointmentFeedback.mockResolvedValue(false);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -49,6 +57,10 @@ describe('GetAppointmentFeedbackUseCase', () => {
         {
           provide: AppointmentRepository,
           useValue: mockAppointmentRepository,
+        },
+        {
+          provide: FeedbackRepository,
+          useValue: mockFeedbackRepository,
         },
         {
           provide: LoggingService,
@@ -86,6 +98,7 @@ describe('GetAppointmentFeedbackUseCase', () => {
 
     const mockAppointment = {
       id: eventData.appointmentId,
+      status: AppointmentStatus.FINISHED,
       date_time: new Date('2024-12-01T09:00:00Z'),
       Patient: {
         id: 3,
@@ -169,6 +182,47 @@ describe('GetAppointmentFeedbackUseCase', () => {
 
       // 5. Check nothing was logged as an error
       expect(errorLogSpy).not.toHaveBeenCalled();
+    });
+
+    it('skips the event of an appointment already rated, before calling the LLM', async () => {
+      const logSpy = jest
+        .spyOn(Logger.prototype, 'log')
+        .mockImplementation(() => {});
+      mockAppointmentRepository.getAppointmentById.mockResolvedValueOnce(
+        mockAppointment,
+      );
+      mockFeedbackRepository.hasAppointmentFeedback.mockResolvedValueOnce(true);
+
+      await useCase.execute(eventData);
+
+      expect(
+        mockFeedbackRepository.hasAppointmentFeedback,
+      ).toHaveBeenCalledWith(mockAppointment.id);
+      expect(mockLoggingService.eventSkipped).toHaveBeenCalledWith(
+        eventData.eventId,
+      );
+      expect(logSpy).toHaveBeenCalledWith(
+        `Event ${eventData.eventId} skipped: appointment 789 was already rated`,
+      );
+      expect(mockGenerativeAI.generateContent).not.toHaveBeenCalled();
+      expect(mockLoggingService.eventProcessed).not.toHaveBeenCalled();
+      expect(mockOutboxRelay.nudge).not.toHaveBeenCalled();
+      logSpy.mockRestore();
+    });
+
+    it('skips the event of a cancelled appointment', async () => {
+      mockAppointmentRepository.getAppointmentById.mockResolvedValueOnce({
+        ...mockAppointment,
+        status: AppointmentStatus.CANCELLED,
+      });
+
+      await useCase.execute(eventData);
+
+      expect(mockLoggingService.eventSkipped).toHaveBeenCalledWith(
+        eventData.eventId,
+      );
+      expect(mockGenerativeAI.generateContent).not.toHaveBeenCalled();
+      expect(mockLoggingService.eventProcessed).not.toHaveBeenCalled();
     });
 
     it('should log error if appointment is not found', async () => {

@@ -3,6 +3,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { ConfirmAppointmentUseCase } from './confirm-appointment.use-case'; // Import the target use case
 import { AppointmentRepository } from '../../infrastructure/repositories/appointment.repository';
 import { LoggingService } from '@app/logging';
+import { AppointmentStatus } from '@app/shared/enums';
 import { OutboxRelay } from '@app/outbox';
 import { TextGenerator } from '../ports/text-generator.port';
 import { EventDataDto, MessageDataDto } from '@app/shared/dtos';
@@ -19,6 +20,7 @@ const mockAppointmentRepository = {
 
 const mockLoggingService = {
   eventProcessed: jest.fn(),
+  eventSkipped: jest.fn(),
 };
 
 const mockOutboxRelay = {
@@ -84,7 +86,9 @@ describe('ConfirmAppointmentUseCase', () => {
 
     const mockAppointment = {
       id: eventData.appointmentId,
-      date_time: new Date('2024-11-15T14:30:00Z'),
+      // Pending and still ahead: the event applies (see staleReason).
+      status: AppointmentStatus.PENDING,
+      date_time: new Date(Date.now() + 24 * 60 * 60 * 1000),
       Patient: {
         id: 2,
         name: 'Maria',
@@ -165,6 +169,48 @@ describe('ConfirmAppointmentUseCase', () => {
 
       // 5. Check nothing was logged as an error
       expect(errorLogSpy).not.toHaveBeenCalled();
+    });
+
+    it.each([AppointmentStatus.CONFIRMED, AppointmentStatus.CANCELLED])(
+      'skips the event of a %s appointment, before calling the LLM',
+      async (status) => {
+        const logSpy = jest
+          .spyOn(Logger.prototype, 'log')
+          .mockImplementation(() => {});
+        mockAppointmentRepository.getAppointmentById.mockResolvedValueOnce({
+          ...mockAppointment,
+          status,
+        });
+
+        await useCase.execute(eventData);
+
+        expect(mockLoggingService.eventSkipped).toHaveBeenCalledWith(
+          eventData.eventId,
+        );
+        expect(logSpy).toHaveBeenCalledWith(
+          `Event ${eventData.eventId} skipped: appointment 456 is ${status}`,
+        );
+        expect(mockGenerativeAI.generateContent).not.toHaveBeenCalled();
+        expect(mockLoggingService.eventProcessed).not.toHaveBeenCalled();
+        expect(mockOutboxRelay.nudge).not.toHaveBeenCalled();
+        expect(errorLogSpy).not.toHaveBeenCalled();
+        logSpy.mockRestore();
+      },
+    );
+
+    it('skips the event once the appointment has started', async () => {
+      mockAppointmentRepository.getAppointmentById.mockResolvedValueOnce({
+        ...mockAppointment,
+        date_time: new Date(Date.now() - 60 * 1000),
+      });
+
+      await useCase.execute(eventData);
+
+      expect(mockLoggingService.eventSkipped).toHaveBeenCalledWith(
+        eventData.eventId,
+      );
+      expect(mockGenerativeAI.generateContent).not.toHaveBeenCalled();
+      expect(mockLoggingService.eventProcessed).not.toHaveBeenCalled();
     });
 
     it('should log error if appointment is not found', async () => {

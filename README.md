@@ -123,6 +123,11 @@ sequenceDiagram
   error, say), that have no valid id or that wait past the queue's TTL go to `<queue>.dlq`.
   Failures a handler expects, such as a failed LLM call or Twilio send, are recorded in
   `MessageLog` and acked. `npm run dlq` lists the dead letters and replays them.
+- Late events are checked against the appointment. An event can reach chatbot-core hours late
+  (replayed from a dead-letter queue, or behind a backlog after an outage), so before it calls
+  the LLM, chatbot-core checks that the message still applies: a confirmation request only for
+  a pending appointment that has not started, a rating request only for one not rated or
+  cancelled. Otherwise the event is recorded as `event_skipped` and no WhatsApp goes out.
 - Twilio sends are retried with exponential backoff and full jitter, but only on errors where
   the message certainly was not sent (429, 503, connection refused). The Messages API has no
   idempotency key, so a blind retry could text a patient twice.
@@ -233,7 +238,8 @@ docker compose run --rm assistant-worker assistant-ingest   # embed the knowledg
 
 Dead letters (messages that failed, could not be handled or expired) wait in `<queue>.dlq`.
 List them, by pattern and event id only, and move them back to their queue once the cause is
-fixed. Consumers skip a message that was already handled, so replaying is safe:
+fixed. Consumers skip a message that was already handled, and chatbot-core skips an event
+whose appointment changed since, so replaying is safe:
 
 ```bash
 npm run dlq -- list chatbot_queue                    # chatbot_queue, message_worker_queue, integrations_queue

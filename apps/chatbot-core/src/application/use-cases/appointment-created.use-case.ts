@@ -5,6 +5,8 @@ import { describeError, stackFrames } from '@app/shared/helpers';
 import { AppointmentRepository } from '../../infrastructure/repositories/appointment.repository';
 import { OutboxRelay, sendMessage } from '@app/outbox';
 import { LoggingService } from '@app/logging';
+import { ContextOptions } from '@app/shared/enums';
+import { staleReason } from '../event-relevance';
 
 @Injectable()
 export class AppointmentCreatedUseCase {
@@ -25,6 +27,19 @@ export class AppointmentCreatedUseCase {
 
       if (!appointment) {
         throw new Error('Agendamento não encontrado.');
+      }
+
+      // A late or replayed event whose message no longer applies is skipped,
+      // before the LLM is called.
+      const stale = staleReason(
+        ContextOptions.APPOINTMENT_CREATED,
+        appointment,
+        new Date(),
+      );
+      if (stale) {
+        this.logger.log(`Event ${data.eventId} skipped: ${stale}`);
+        await this.loggingService.eventSkipped(data.eventId);
+        return;
       }
 
       const textPrompt = `Generate a short, natural-sounding WhatsApp message in Portuguese, alerting a newly scheduled medical appointment. 

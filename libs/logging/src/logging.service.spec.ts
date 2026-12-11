@@ -321,6 +321,27 @@ describe('LoggingService', () => {
     });
   });
 
+  describe('eventSkipped', () => {
+    it('marks the event as skipped, with no contact or message', async () => {
+      await service.eventSkipped(7);
+
+      expect(mockLoggingRepository.update).toHaveBeenCalledWith(7, {
+        status: LogStatus.EVENT_SKIPPED,
+      });
+    });
+
+    it('is fenced by the claim token inside holdClaim', async () => {
+      await service.holdClaim(7, 'token-a', () => service.eventSkipped(7));
+
+      expect(mockLoggingRepository.update).toHaveBeenCalledWith(
+        7,
+        { status: LogStatus.EVENT_SKIPPED },
+        undefined,
+        'token-a',
+      );
+    });
+  });
+
   describe('eventProcessed', () => {
     it('should update a log with EVENT_PROCESSED status', async () => {
       const logData: Partial<LogDto> = {

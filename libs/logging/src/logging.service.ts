@@ -212,6 +212,16 @@ export class LoggingService {
     }
   }
 
+  /**
+   * Records that an event was not acted on because it no longer applies,
+   * say a confirmation request replayed after the patient confirmed. No
+   * message is sent, and the row gets no contact, so it never counts as
+   * the last step of the patient's conversation.
+   */
+  async eventSkipped(id: number): Promise<void> {
+    await this.update(id, { status: LogStatus.EVENT_SKIPPED });
+  }
+
   async messageSent({ id, sid, msgError }: Partial<LogDto>): Promise<void> {
     try {
       const logToUpdate: any = {

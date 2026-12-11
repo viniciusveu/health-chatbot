@@ -9,7 +9,10 @@ function buildPrisma() {
   };
   const prisma = {
     $transaction: jest.fn((run: (client: typeof tx) => unknown) => run(tx)),
-    feedback: { create: jest.fn().mockResolvedValue({ id: 7 }) },
+    feedback: {
+      create: jest.fn().mockResolvedValue({ id: 7 }),
+      findFirst: jest.fn().mockResolvedValue(null),
+    },
   };
   return {
     tx,
@@ -69,5 +72,24 @@ describe('FeedbackRepositoryPrisma', () => {
         },
       ]),
     ).rejects.toThrow('db down');
+  });
+
+  describe('hasAppointmentFeedback', () => {
+    it('looks for a rating of that appointment', async () => {
+      const { prisma, repository } = buildPrisma();
+
+      await expect(repository.hasAppointmentFeedback(2)).resolves.toBe(false);
+      expect(prisma.feedback.findFirst).toHaveBeenCalledWith({
+        where: { appointmentId: 2, type: 'appointment_feedback' },
+        select: { id: true },
+      });
+    });
+
+    it('is true once the appointment has one', async () => {
+      const { prisma, repository } = buildPrisma();
+      prisma.feedback.findFirst.mockResolvedValueOnce({ id: 3 });
+
+      await expect(repository.hasAppointmentFeedback(2)).resolves.toBe(true);
+    });
   });
 });
