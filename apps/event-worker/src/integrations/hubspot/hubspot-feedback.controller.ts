@@ -1,11 +1,14 @@
-import { Controller, Logger } from '@nestjs/common';
+import { Controller, Logger, UseInterceptors } from '@nestjs/common';
 import { Ctx, EventPattern, Payload, RmqContext } from '@nestjs/microservices';
 import type { FeedbackReceivedDto } from '@app/shared/dtos';
 import { InternalContextOptions } from '@app/shared/enums';
 import { describeError } from '@app/shared/helpers';
 import { ack } from '@app/rabbitmq';
 import { HubSpotFeedbackSyncService } from './hubspot-feedback-sync.service';
+import { MessageTracingInterceptor } from '@app/telemetry';
 
+// A span for each RabbitMQ message it handles
+@UseInterceptors(MessageTracingInterceptor)
 @Controller()
 export class HubSpotFeedbackController {
   private readonly logger = new Logger(HubSpotFeedbackController.name);

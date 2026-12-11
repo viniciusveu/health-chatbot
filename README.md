@@ -135,12 +135,13 @@ sequenceDiagram
 - Queues are durable and messages persistent, so queued messages survive a broker restart.
 
 **Observability**
-- OpenTelemetry in the Nest services: each webhook or API call is a trace down to its SQL
-  statements (Prisma, through its pg adapter) and the HTTP calls it makes, exported over OTLP to
-  the Aspire dashboard. NestJS 12 is an ES module, which require hooks cannot patch, so express
-  is instrumented through Node 26's in-thread loader hooks (`module.registerHooks`), limited
-  to that one module. Query parameters are never recorded, since they carry patients' data, and
-  the outbox relay's polling stays out of the traces.
+- OpenTelemetry in the Nest services: each webhook, API call and RabbitMQ message is a trace
+  down to its SQL statements (Prisma, through its pg adapter) and the HTTP calls it makes (LLM,
+  Twilio, HubSpot), exported over OTLP to the Aspire dashboard. NestJS 12 is an ES module,
+  which require hooks cannot patch, so express is instrumented through Node 26's in-thread
+  loader hooks (`module.registerHooks`), limited to that one module. Spans hold no message
+  payload, SQL parameter value or query string, since those can carry patients' data, and the
+  outbox relay's polling stays out of the traces.
 
 **Security**
 - Twilio (`X-Twilio-Signature`) and HubSpot webhooks are rejected unless correctly signed.
@@ -277,9 +278,9 @@ docs/               integration guides
   queues keep a 120 s TTL, and RabbitMQ keeps a message's expiry when it delivers it again, so
   a consumer that dies after a handler ran for over two minutes leaves an expired message. A
   longer TTL needs the queues recreated.
-- **Traces stop at RabbitMQ.** A trace covers the request that saves a message, but not what a
-  consumer does with it: that needs the trace context to travel with the message, through the
-  outbox and the queue. The Python assistant exports no telemetry yet.
+- **Traces stop at RabbitMQ.** The request that saves a message and the consumer that handles it
+  are two separate traces: linking them needs the trace context to travel with the message,
+  through the outbox and the queue. The Python assistant exports no telemetry yet.
 - **Conversation state** is derived from the last outbound message. A dedicated conversation
   table would make multi-step flows explicit.
 - **Data protection.** Messages and assistant questions can contain health data (sensitive under

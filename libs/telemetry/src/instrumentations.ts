@@ -1,3 +1,4 @@
+import type { IncomingMessage } from 'node:http';
 import type { Instrumentation } from '@opentelemetry/instrumentation';
 import {
   ExpressInstrumentation,
@@ -15,17 +16,31 @@ import { UndiciInstrumentation } from '@opentelemetry/instrumentation-undici';
  */
 export const ESM_INSTRUMENTED_MODULES = ['express'];
 
+/** Replaces a request's query string in its span: it could carry anything. */
+export function redactQueryString(
+  request: Pick<IncomingMessage, 'url'>,
+): Record<string, string> {
+  return request.url?.includes('?') ? { 'url.query': 'REDACTED' } : {};
+}
+
 /**
  * What the Node services trace, picked one by one instead of the whole
  * auto-instrumentations bundle: each entry below is something these
  * services do.
+ *
+ * Queries and outgoing calls are traced only inside a trace: a request's,
+ * or a RabbitMQ message's (MessageTracingInterceptor). Background work, such
+ * as the outbox relay polling every 500 ms, would otherwise start a trace
+ * of its own each time.
  */
 export function instrumentations(): Instrumentation[] {
   return [
-    // The webhooks the services receive (HubSpot, Twilio) and the calls made
-    // with node:http (Twilio's client). Outgoing calls only inside a trace,
-    // so that background work does not start traces of its own.
-    new HttpInstrumentation({ requireParentforOutgoingSpans: true }),
+    // The webhooks and API calls the services receive, and the calls they
+    // make with node:http (Twilio's client).
+    new HttpInstrumentation({
+      requireParentforOutgoingSpans: true,
+      startIncomingSpanHook: redactQueryString,
+    }),
     // Names each server span after its route (POST /events/emit). The spans
     // it would add for each middleware and handler say nothing more here.
     new ExpressInstrumentation({
@@ -36,9 +51,10 @@ export function instrumentations(): Instrumentation[] {
       ],
     }),
     // Prisma's queries, through its pg driver adapter, with the SQL but
-    // never the parameter values: those carry patients' data. Only inside a
-    // trace: the outbox relay polls every 500 ms, and each poll would
-    // otherwise be a trace of its own.
+    // never the parameter values: those carry patients' data. A failed
+    // query's span keeps PostgreSQL's error message, which can quote a
+    // malformed value; the values that can fail to parse here (ids, dates,
+    // tokens) are not patients' data, and text columns never fail to parse.
     new PgInstrumentation({
       requireParentSpan: true,
       enhancedDatabaseReporting: false,

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   Inject,
   Injectable,
@@ -6,7 +7,6 @@ import {
   OnModuleDestroy,
 } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
-import { ROOT_CONTEXT, context } from '@opentelemetry/api';
 import { lastValueFrom, timeout } from 'rxjs';
 import type {
   OutboxRepositoryInterface,
@@ -72,6 +72,12 @@ export class OutboxRelay implements OnApplicationBootstrap, OnModuleDestroy {
   private shuttingDown = false;
   private nudged = false;
   private nextCleanupAt = 0;
+  /**
+   * Runs a function in the async context the relay was created in, at
+   * startup: in no request's trace, and with no request's state (see
+   * schedule).
+   */
+  private readonly inRelayContext = AsyncLocalStorage.snapshot();
 
   constructor(
     @Inject('OutboxRepository')
@@ -210,10 +216,7 @@ export class OutboxRelay implements OnApplicationBootstrap, OnModuleDestroy {
 
   private schedule(delayMs: number): void {
     clearTimeout(this.timer);
-    // In no trace: a timer runs in the context it was set in, and each pass
-    // sets the next one. A pass nudged by a request would otherwise run in
-    // that request's trace, and so would every pass after it, forever.
-    const pass = context.bind(ROOT_CONTEXT, () => {
+    const pass = () => {
       this.pass = this.runPass().finally(() => {
         this.pass = undefined;
         if (this.running) {
@@ -221,8 +224,12 @@ export class OutboxRelay implements OnApplicationBootstrap, OnModuleDestroy {
           this.nudged = false;
         }
       });
-    });
-    this.timer = setTimeout(pass, delayMs);
+    };
+    // A timer runs in the async context it was set in, and each pass sets
+    // the next one. A pass nudged by a request would otherwise run in that
+    // request's context (its trace, its claim), and so would every pass
+    // after it, forever.
+    this.timer = setTimeout(() => this.inRelayContext(pass), delayMs);
   }
 
   private async publish(message: PendingOutboxMessage): Promise<void> {

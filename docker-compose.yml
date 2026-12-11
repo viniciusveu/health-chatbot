@@ -56,6 +56,7 @@ services:
     depends_on:
       - rabbitmq
       - postgres
+      - aspire-dashboard
 
   event-worker:
     container_name: event-worker
@@ -80,6 +81,7 @@ services:
     depends_on:
       - rabbitmq
       - postgres
+      - aspire-dashboard
 
   message-worker:
     container_name: message-worker
@@ -105,6 +107,7 @@ services:
     depends_on:
       - rabbitmq
       - postgres
+      - aspire-dashboard
 
   assistant-worker:
     container_name: assistant-worker

@@ -1,4 +1,4 @@
-import { Controller, Logger } from '@nestjs/common';
+import { Controller, Logger, UseInterceptors } from '@nestjs/common';
 import { Ctx, EventPattern, Payload, RmqContext } from '@nestjs/microservices';
 import {
   ContextOptions,
@@ -12,9 +12,12 @@ import { ConfirmAppointmentUseCase } from '../../application/use-cases/confirm-a
 import { MessageReceivedUseCase } from '../../application/use-cases/message-received.use-case';
 import { GetAppointmentFeedbackUseCase } from '../../application/use-cases/get-appointment-feedback.use-case';
 import { LoggingService } from '@app/logging';
+import { MessageTracingInterceptor } from '@app/telemetry';
 
 type Kind = 'event' | 'message';
 
+// A span for each RabbitMQ message it handles
+@UseInterceptors(MessageTracingInterceptor)
 @Controller()
 export class ChatbotController {
   private readonly logger = new Logger(ChatbotController.name);

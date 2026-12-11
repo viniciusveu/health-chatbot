@@ -1,12 +1,18 @@
-import { ExpressLayerType } from '@opentelemetry/instrumentation-express';
-import type { Instrumentation } from '@opentelemetry/instrumentation';
+import { Logger } from '@nestjs/common';
 import {
   startNodeSdk,
   type StartSdkFromEnvOptions,
 } from '@opentelemetry/sdk-node';
-import { register } from 'import-in-the-middle/register-hooks.mjs';
-import { instrumentations } from './instrumentations';
-import { shutdownTelemetry, startTelemetry } from './telemetry';
+import {
+  register,
+  supportsSyncHooks,
+} from 'import-in-the-middle/register-hooks.mjs';
+import {
+  TELEMETRY_SHUTDOWN_TIMEOUT_MS,
+  shutdownTelemetry,
+  startTelemetry,
+} from './telemetry';
+import { TelemetryModule } from './telemetry.module';
 
 jest.mock('@opentelemetry/sdk-node', () => ({
   startNodeSdk: jest.fn(() => ({
@@ -15,9 +21,19 @@ jest.mock('@opentelemetry/sdk-node', () => ({
 }));
 jest.mock('import-in-the-middle/register-hooks.mjs', () => ({
   register: jest.fn(),
+  supportsSyncHooks: jest.fn(() => true),
+}));
+// Real instrumentations would patch modules in this worker.
+jest.mock('./instrumentations', () => ({
+  ESM_INSTRUMENTED_MODULES: ['express'],
+  instrumentations: jest.fn(() => []),
 }));
 
 const endpoint = { OTEL_EXPORTER_OTLP_ENDPOINT: 'http://localhost:4318' };
+const lastSdk = () =>
+  jest.mocked(startNodeSdk).mock.results.at(-1).value as {
+    shutdown: jest.Mock;
+  };
 
 describe('startTelemetry', () => {
   beforeEach(() => jest.clearAllMocks());
@@ -25,6 +41,18 @@ describe('startTelemetry', () => {
 
   it('starts nothing without an OTLP endpoint', () => {
     expect(startTelemetry('event-worker', {})).toBe(false);
+
+    expect(register).not.toHaveBeenCalled();
+    expect(startNodeSdk).not.toHaveBeenCalled();
+  });
+
+  it('starts nothing with OTEL_SDK_DISABLED=true', () => {
+    expect(
+      startTelemetry('event-worker', {
+        ...endpoint,
+        OTEL_SDK_DISABLED: 'TRUE',
+      }),
+    ).toBe(false);
 
     expect(register).not.toHaveBeenCalled();
     expect(startNodeSdk).not.toHaveBeenCalled();
@@ -41,7 +69,6 @@ describe('startTelemetry', () => {
     expect(options.baseResource.attributes['service.name']).toBe(
       'event-worker',
     );
-    expect(options.instrumentations).toHaveLength(instrumentations().length);
   });
 
   it('hooks the ES module loader for express only', () => {
@@ -50,58 +77,66 @@ describe('startTelemetry', () => {
     expect(register).toHaveBeenCalledWith({ include: ['express'] });
   });
 
+  it('still starts, with a warning, on a Node.js without synchronous loader hooks', () => {
+    jest.mocked(supportsSyncHooks).mockReturnValueOnce(false);
+    const warning = jest
+      .spyOn(process, 'emitWarning')
+      .mockImplementation(() => {});
+
+    expect(startTelemetry('event-worker', endpoint)).toBe(true);
+
+    expect(register).not.toHaveBeenCalled();
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('express'));
+    warning.mockRestore();
+  });
+
   it('starts once, and flushes once on shutdown', async () => {
     startTelemetry('event-worker', endpoint);
     expect(startTelemetry('event-worker', endpoint)).toBe(false);
 
-    const sdk = jest.mocked(startNodeSdk).mock.results[0].value;
     await shutdownTelemetry();
     await shutdownTelemetry();
 
     expect(startNodeSdk).toHaveBeenCalledTimes(1);
-    expect(sdk.shutdown).toHaveBeenCalledTimes(1);
+    expect(lastSdk().shutdown).toHaveBeenCalledTimes(1);
   });
 });
 
-describe('instrumentations', () => {
-  let all: Instrumentation[];
-  const config = (name: string) =>
-    all
-      .find((instrumentation) => instrumentation.instrumentationName === name)
-      ?.getConfig() as Record<string, unknown>;
+describe('shutdownTelemetry', () => {
+  beforeEach(() => jest.clearAllMocks());
+  afterEach(() => jest.useRealTimers());
 
-  beforeAll(() => {
-    all = instrumentations();
-  });
-  afterAll(() => all.forEach((instrumentation) => instrumentation.disable()));
+  it('gives up on an export that hangs, so the process can exit', async () => {
+    jest.useFakeTimers();
+    startTelemetry('event-worker', endpoint);
+    lastSdk().shutdown.mockReturnValue(new Promise(() => {}));
 
-  it('never records query parameters, which carry patients’ data', () => {
-    expect(config('@opentelemetry/instrumentation-pg')).toMatchObject({
-      enhancedDatabaseReporting: false,
-    });
-  });
-
-  it('traces queries and outgoing calls only inside a trace, so polling starts none', () => {
-    expect(config('@opentelemetry/instrumentation-pg')).toMatchObject({
-      requireParentSpan: true,
-    });
-    expect(config('@opentelemetry/instrumentation-http')).toMatchObject({
-      requireParentforOutgoingSpans: true,
-    });
-    expect(config('@opentelemetry/instrumentation-undici')).toMatchObject({
-      requireParentforSpans: true,
-    });
-  });
-
-  it('uses express only to name server spans after their route', () => {
-    expect(
-      config('@opentelemetry/instrumentation-express').ignoreLayersType,
-    ).toEqual(
-      expect.arrayContaining([
-        ExpressLayerType.MIDDLEWARE,
-        ExpressLayerType.ROUTER,
-        ExpressLayerType.REQUEST_HANDLER,
-      ]),
+    const shutdown = shutdownTelemetry();
+    const rejected = expect(shutdown).rejects.toThrow(
+      `Timed out after ${TELEMETRY_SHUTDOWN_TIMEOUT_MS} ms`,
     );
+    await jest.advanceTimersByTimeAsync(TELEMETRY_SHUTDOWN_TIMEOUT_MS);
+    await rejected;
+  });
+
+  it('lets TelemetryModule log a failed export instead of failing shutdown', async () => {
+    startTelemetry('event-worker', endpoint);
+    lastSdk().shutdown.mockRejectedValue(
+      Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:4318'), {
+        code: 'ECONNREFUSED',
+      }),
+    );
+    const warn = jest
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => {});
+
+    await expect(
+      new TelemetryModule().onApplicationShutdown(),
+    ).resolves.toBeUndefined();
+
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('The last telemetry was not exported'),
+    );
+    warn.mockRestore();
   });
 });

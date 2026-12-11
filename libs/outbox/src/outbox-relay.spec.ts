@@ -379,6 +379,7 @@ describe('OutboxRelay', () => {
       // Real timers: a fake timer runs its callback in the test's context,
       // not in the one it was set in, which is what this is about.
       context.setGlobalContextManager(new AsyncLocalStorageContextManager());
+      let relay: OutboxRelay | undefined;
       try {
         const outbox = buildOutbox([]);
         const traces: (string | undefined)[] = [];
@@ -386,7 +387,7 @@ describe('OutboxRelay', () => {
           traces.push(trace.getSpanContext(context.active())?.traceId);
           return [];
         });
-        const { relay } = buildRelay(outbox, []);
+        relay = buildRelay(outbox, []).relay;
         relay.onApplicationBootstrap();
         await until(() => outbox.claimDue.mock.calls.length === 1);
 
@@ -398,10 +399,10 @@ describe('OutboxRelay', () => {
         context.with(request, () => relay.nudge());
         // The nudged pass, and the poll it schedules
         await until(() => outbox.claimDue.mock.calls.length === 3);
-        await relay.onModuleDestroy();
 
         expect(traces).toEqual([undefined, undefined, undefined]);
       } finally {
+        await relay?.onModuleDestroy();
         context.disable();
       }
     });
