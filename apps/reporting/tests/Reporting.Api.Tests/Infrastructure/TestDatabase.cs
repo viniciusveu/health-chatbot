@@ -13,12 +13,29 @@ internal static class TestDatabase
 
     private static readonly Lazy<NpgsqlDataSource> Source = new(() => NpgsqlDataSource.Create(ConnectionString));
 
-    public static string ConnectionString =>
-        Environment.GetEnvironmentVariable(Variable) is { Length: > 0 } value
-            ? value
-            : throw new InvalidOperationException(
+    public static string ConnectionString => ReadConnectionString();
+
+    private static string ReadConnectionString()
+    {
+        var value = Environment.GetEnvironmentVariable(Variable);
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            throw new InvalidOperationException(
                 $"Set {Variable} to the connection string of a test database that has the Prisma " +
                 "schema (see apps/reporting/README.md, Tests).");
+        }
+
+        // Every test empties the tables: refuse anything but a test database.
+        var database = new NpgsqlConnectionStringBuilder(value).Database;
+        if (database is null || !database.EndsWith("_test", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"{Variable} points to the database \"{database}\". The tests empty its tables, so " +
+                "they only run on a database whose name ends in _test.");
+        }
+
+        return value;
+    }
 
     public static async Task ResetAsync()
     {

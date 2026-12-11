@@ -12,14 +12,15 @@ schema it does not own. The sections below explain each choice.
 | Route | Answers |
 | --- | --- |
 | `GET /reports/appointments?from=&to=` | Appointments in the period, by status. |
-| `GET /reports/physicians/ratings?from=&to=` | For each physician with appointments in the period: finished appointments, number of ratings and the average rating (0 to 5). |
+| `GET /reports/physicians/ratings?from=&to=` | For each physician with appointments in the period: how many, how many the patients rated, and the average rating (0 to 5). |
 | `GET /health` | `Healthy` when PostgreSQL answers, `Unhealthy` (503) otherwise. |
 | `GET /openapi/v1.json` | The OpenAPI document. |
 
-`from` and `to` are ISO 8601 date-times **with an offset**. The period includes `from` and
-excludes `to`, so December is `from=2026-12-01T00:00:00-03:00&to=2027-01-01T00:00:00-03:00`.
-Without `to` the period ends now, and without `from` it covers the 30 days before `to`. A period
-longer than 366 days, or one that ends before it starts, gets a 400 with the errors.
+`from` and `to` are ISO 8601 date-times **with an offset** (`-03:00` or `Z`). The period
+includes `from` and excludes `to`, so December is
+`from=2026-12-01T00:00:00-03:00&to=2027-01-01T00:00:00-03:00`. Without `to` the period ends
+now, and without `from` it covers the 30 days before `to`. A bound without an offset, a period
+longer than 366 days, or one that ends before it starts gets a 400 that names the parameter.
 
 ```bash
 curl 'http://localhost:5100/reports/physicians/ratings?from=2026-12-01T00:00:00-03:00&to=2027-01-01T00:00:00-03:00'
@@ -30,13 +31,13 @@ curl 'http://localhost:5100/reports/physicians/ratings?from=2026-12-01T00:00:00-
   "from": "2026-12-01T00:00:00-03:00",
   "to": "2027-01-01T00:00:00-03:00",
   "physicians": [
-    { "physicianId": 2, "name": "Dr. Rui Barros", "finishedAppointments": 1, "ratings": 1, "averageRating": 5 },
-    { "physicianId": 1, "name": "Dra. Helena Prado", "finishedAppointments": 3, "ratings": 3, "averageRating": 4.33 }
+    { "physicianId": 2, "name": "Dr. Rui Barros", "appointments": 1, "ratedAppointments": 1, "averageRating": 5 },
+    { "physicianId": 1, "name": "Dra. Helena Prado", "appointments": 4, "ratedAppointments": 3, "averageRating": 4.33 }
   ]
 }
 ```
 
-In a query string, a `+` means a space: write a positive offset as `%2B01:00`, or use `Z`.
+In a URL, a `+` means a space: write a positive offset as `%2B01:00`, or use `Z`.
 
 ## Running
 
@@ -72,7 +73,8 @@ export REPORTING_TEST_DATABASE="Host=localhost;Port=5432;Database=reporting_test
 dotnet test
 ```
 
-CI does the same in its own job, with a PostgreSQL service container.
+The tests empty the tables before each test, so they refuse a database whose name does not end
+in `_test`. CI does the same in its own job, with a PostgreSQL service container.
 
 ## Design choices
 
@@ -100,15 +102,24 @@ are **not mapped**. The reports are aggregates and never need them, and a column
 mapped cannot leak through an endpoint, a log or a serializer. With health data under LGPD, data
 minimization is cheaper by design than by review.
 
-### Read-only, three times over
+Aggregates are not anonymous by themselves, though: a period of a few minutes around a known
+appointment returns that one appointment's status and rating. The managers already see each
+rating on the HubSpot deal, so the service needs the same access control as the CRM (see the
+limitations below).
 
-1. `QueryTrackingBehavior.NoTracking`: EF Core does not keep a snapshot of every row it reads,
-   which saves memory and CPU on queries that will never be saved.
-2. `SaveChanges` throws: a write in the code fails at once, in the tests too.
-3. Every session starts with `default_transaction_read_only=on` (the Npgsql `Options` setting),
-   so PostgreSQL itself refuses a write, even raw SQL. A test checks the SQLSTATE (`25006`).
+### Read-only, in layers
 
-In production, the service should also log in with a role that only has `SELECT`.
+1. `SaveChanges` throws, so a change to a tracked entity fails at once, in the tests too.
+2. Every session starts with `default_transaction_read_only=on` (the Npgsql `Options` setting),
+   so PostgreSQL refuses the writes that never go through `SaveChanges`: raw SQL and EF Core's
+   `ExecuteUpdate`/`ExecuteDelete`. Tests check the SQLSTATE (`25006`). It is only a default,
+   though: code could still open a read-write transaction on purpose.
+3. So in production the real control is the database role: the service should log in as a role
+   that only has `SELECT`.
+
+Queries also run with `QueryTrackingBehavior.NoTracking`. That one is about performance, not
+protection: EF Core does not keep a snapshot of every row it reads for changes that will never
+be saved.
 
 ### UTC in a column without a time zone
 
@@ -118,7 +129,9 @@ reads that column type as a `DateTime` of kind `Unspecified` and refuses to writ
 converter (`UtcTimestamp`) states the contract once: C# code only sees UTC, and a local or
 unspecified value is refused instead of silently moving the report window by three hours.
 
-The API takes `DateTimeOffset` and keeps the offset the client sent in its answer. The test
+The API requires the offset in `from` and `to`, and keeps it in its answer. Without one,
+`2026-12-01T00:00:00` could mean midnight in São Paulo or in UTC, three hours apart, and either
+guess would be silently wrong for some client. The test
 `It_counts_the_appointments_of_the_period_by_status` has an appointment at 23:59 on November 30
 in São Paulo, which is already December 1st in UTC: it must stay out of December.
 
@@ -136,9 +149,25 @@ ORDER BY count(*)::int DESC, a.status
 ```
 
 The ratings report is one subquery per value (`count`, `count`, `avg`) for each physician with
-appointments in the period. Its rows are sorted in C#, because PostgreSQL puts `NULL` first in a
-descending sort, and a physician nobody has rated yet should come last. That is one row per
-physician, not per rating, so sorting in memory costs nothing.
+appointments in the period. A patient who sends a second number corrects the rating, and
+HubSpot keeps the last one, so each appointment counts once, with its latest rating. In LINQ,
+"the latest rating" is a rating for which no newer one exists, which EF Core translates to a
+`NOT EXISTS` anti-join, the classic way to take the latest row per group:
+
+```sql
+SELECT f.rating
+FROM "Feedback" AS f
+WHERE a.id = f.appointment_id AND f.type = 'appointment_feedback' AND NOT EXISTS (
+    SELECT 1 FROM "Feedback" AS f0
+    WHERE a.id = f0.appointment_id AND f0.type = 'appointment_feedback' AND f0.id > f.id)
+```
+
+The report counts appointments in any status: the Node services only ever set `CONFIRMED` and
+`CANCELLED`, so a filter on `FINISHED` would hide every rating.
+
+Its rows are sorted in C#, because PostgreSQL puts `NULL` first in a descending sort, and a
+physician nobody has rated yet should come last. That is one row per physician, not per rating,
+so sorting in memory costs nothing.
 
 ### Minimal APIs, one file per report
 
@@ -153,9 +182,9 @@ answer against that list, and the OpenAPI document lists both responses without 
 ### Errors as problem details
 
 Errors follow RFC 9457 (`application/problem+json`) and never carry a stack trace. An invalid
-period lists the errors by parameter. A malformed date (`from=yesterday`) is the client's error
-too: outside Development, minimal APIs answer 400 by themselves, and in Development they throw.
-`StatusCodeSelector` keeps the answer at 400 in every environment.
+period, a malformed date (`from=yesterday`) or one without an offset gets a 400 that lists the
+errors by parameter. The bounds are bound as strings and parsed by `ReportPeriod`, so the
+message can say what is expected, instead of a bare "Bad Request" from the binder.
 
 ### A clock you can inject
 
@@ -180,19 +209,20 @@ first.
 - **Central package management** (`Directory.Packages.props`): every version in one file.
 - **Lock files** (`packages.lock.json`), restored with `--locked-mode` in CI and in the image,
   like `npm ci`.
-- **Warnings are errors**, with the recommended .NET analyzers, and `dotnet format` checks the
-  style in CI (`.editorconfig`).
+- **Warnings are errors**, with the recommended .NET analyzers pinned to the .NET 10 rule set
+  (a newer SDK cannot fail an unchanged build), and `dotnet format` checks the style in CI
+  (`.editorconfig`).
 - **Chiseled image**: the runtime image has no shell and no package manager, and runs as a
   non-root user.
 
 ## Limitations and next steps
 
 - **No authentication.** The service is meant for the internal network. Exposing it needs the
-  same client-credentials JWT the event-worker REST API uses.
+  same client-credentials JWT the event-worker REST API uses, and the same access rules as the
+  CRM, since a narrow period can single out one appointment.
 - **No index on `Appointment.date_time`.** Both reports filter on it. With real volumes, add
   `@@index([date_time])` to `schema.prisma` (Prisma owns the schema), or point the service at a
   read replica.
 - **Ratings are dated by their appointment.** `Feedback` has no timestamp of its own.
-- **A date without an offset** is read in the server's time zone (UTC in the container).
 - **The tests need a database prepared by hand** outside CI. Testcontainers would start one per
   test run.

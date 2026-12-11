@@ -161,10 +161,13 @@ sequenceDiagram
 
 **Reporting (C#/.NET 10)**
 - EF Core maps the tables Prisma owns, without migrations, and only the columns the reports
-  need: patient data is never mapped, so it cannot leak. The service is read-only in code
-  (no tracking, `SaveChanges` throws) and in PostgreSQL (`default_transaction_read_only`).
-- Prisma's UTC timestamps without a time zone go through one value converter. Periods are
-  `DateTimeOffset`, so a clinic in São Paulo gets its own month, not UTC's.
+  need: no patient name, contact, reason or comment is mapped, so none can leak. The service
+  is read-only in code (`SaveChanges` throws) and in each PostgreSQL session
+  (`default_transaction_read_only`), which also stops raw SQL and bulk updates.
+- Prisma's UTC timestamps without a time zone go through one value converter. Periods need an
+  explicit offset, so a clinic in São Paulo gets its own month, not UTC's.
+- A corrected rating counts once: the report averages each appointment's latest rating, with a
+  `NOT EXISTS` anti-join written in LINQ.
 - The aggregation runs in PostgreSQL (`GROUP BY` and subqueries from LINQ). Errors are RFC 9457
   problem details. The tests run the real app (`WebApplicationFactory`) against the schema
   `prisma db push` creates, so a schema change that breaks the mapping fails CI.

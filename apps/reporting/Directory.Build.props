@@ -7,7 +7,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <!-- A warning is a bug report the compiler already wrote: fail the build. -->
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <!-- Pinned, so a newer SDK cannot add rules that fail an unchanged build. -->
+    <AnalysisLevel>10.0-recommended</AnalysisLevel>
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
     <!-- No culture-specific behaviour, and no ICU in the (chiseled) image. -->
     <InvariantGlobalization>true</InvariantGlobalization>

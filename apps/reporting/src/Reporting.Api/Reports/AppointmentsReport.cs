@@ -1,6 +1,8 @@
+using System.ComponentModel;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
 using Reporting.Api.Data;
+using static Reporting.Api.Reports.ReportEndpoints;
 
 namespace Reporting.Api.Reports;
 
@@ -14,8 +16,8 @@ public sealed record StatusCount(string Status, int Count);
 internal static class AppointmentsReport
 {
     public static async Task<Results<Ok<AppointmentsSummary>, ValidationProblem>> HandleAsync(
-        DateTimeOffset? from,
-        DateTimeOffset? to,
+        [Description(FromDescription)] string? from,
+        [Description(ToDescription)] string? to,
         ReportingDbContext db,
         TimeProvider time,
         CancellationToken cancellationToken)

@@ -1,6 +1,8 @@
+using System.ComponentModel;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
 using Reporting.Api.Data;
+using static Reporting.Api.Reports.ReportEndpoints;
 
 namespace Reporting.Api.Reports;
 
@@ -8,9 +10,11 @@ namespace Reporting.Api.Reports;
 public sealed record PhysicianRatings(
     DateTimeOffset From, DateTimeOffset To, IReadOnlyList<PhysicianRating> Physicians);
 
+/// <param name="Appointments">The physician's appointments in the period, in any status.</param>
+/// <param name="RatedAppointments">How many of them the patient rated.</param>
 /// <param name="AverageRating">From 0 to 5, rounded to two decimals; null when nobody rated yet.</param>
 public sealed record PhysicianRating(
-    int PhysicianId, string Name, int FinishedAppointments, int Ratings, double? AverageRating);
+    int PhysicianId, string Name, int Appointments, int RatedAppointments, double? AverageRating);
 
 /// <summary>
 /// <c>GET /reports/physicians/ratings</c>: the physicians who had appointments
@@ -20,8 +24,8 @@ public sealed record PhysicianRating(
 internal static class PhysicianRatingsReport
 {
     public static async Task<Results<Ok<PhysicianRatings>, ValidationProblem>> HandleAsync(
-        DateTimeOffset? from,
-        DateTimeOffset? to,
+        [Description(FromDescription)] string? from,
+        [Description(ToDescription)] string? to,
         ReportingDbContext db,
         TimeProvider time,
         CancellationToken cancellationToken)
@@ -49,15 +53,26 @@ internal static class PhysicianRatingsReport
                 p.Name,
                 Appointments = p.Appointments.Where(a => a.ScheduledAt >= start && a.ScheduledAt < end),
             })
+            .Select(p => new
+            {
+                p.Id,
+                p.Name,
+                p.Appointments,
+                // A patient who sends another number corrects the rating, and
+                // HubSpot keeps the last one. So each appointment counts once,
+                // with its latest rating: one for which no newer rating exists
+                // (a NOT EXISTS anti-join, the classic "latest row per group").
+                Ratings = p.Appointments.SelectMany(a => a.Feedback.Where(f =>
+                    f.Type == FeedbackTypes.Appointment &&
+                    !a.Feedback.Any(newer => newer.Type == FeedbackTypes.Appointment && newer.Id > f.Id))),
+            })
             .Where(p => p.Appointments.Any())
             .Select(p => new PhysicianRating(
                 p.Id,
                 p.Name,
-                p.Appointments.Count(a => a.Status == AppointmentStatuses.Finished),
-                p.Appointments.SelectMany(a => a.Feedback).Count(f => f.Type == FeedbackTypes.Appointment),
-                p.Appointments.SelectMany(a => a.Feedback)
-                    .Where(f => f.Type == FeedbackTypes.Appointment)
-                    .Average(f => (double?)f.Rating)))
+                p.Appointments.Count(),
+                p.Ratings.Count(),
+                p.Ratings.Average(f => (double?)f.Rating)))
             .ToListAsync(cancellationToken);
 
         // Sorted here rather than in SQL: PostgreSQL puts NULLs first in a

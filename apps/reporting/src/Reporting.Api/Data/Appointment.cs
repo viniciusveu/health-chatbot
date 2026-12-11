@@ -25,9 +25,3 @@ public sealed class Appointment
 
     public ICollection<Feedback> Feedback { get; private set; } = [];
 }
-
-/// <summary>The statuses the reports filter on (AppointmentStatus in libs/shared).</summary>
-public static class AppointmentStatuses
-{
-    public const string Finished = "FINISHED";
-}

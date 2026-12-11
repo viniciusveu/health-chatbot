@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Reporting.Api.Data;
 using Reporting.Api.Tests.Infrastructure;
+using static Reporting.Api.Tests.Infrastructure.TestData;
 
 namespace Reporting.Api.Tests;
 
@@ -11,15 +12,25 @@ public class ReportingDatabaseTests(ReportingApiFactory api) : DatabaseTest(api)
     [Fact]
     public async Task The_model_matches_the_Prisma_schema()
     {
-        // Selects every mapped column of every table: a column renamed or
+        var physician = await Data.PhysicianAsync("Dra. Helena Prado");
+        var appointment = await Data.AppointmentAsync(physician, At("2026-12-01T09:30:00-03:00"), "CONFIRMED");
+        await Data.FeedbackAsync(appointment, 4);
+
+        // Reads every mapped column of every table: a column renamed or
         // removed in schema.prisma fails here, not in production.
         using var scope = Api.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<ReportingDbContext>();
         var cancellationToken = TestContext.Current.CancellationToken;
 
-        await db.Physicians.ToListAsync(cancellationToken);
-        await db.Appointments.ToListAsync(cancellationToken);
-        await db.Feedback.ToListAsync(cancellationToken);
+        Assert.Equal("Dra. Helena Prado", (await db.Physicians.SingleAsync(cancellationToken)).Name);
+        var feedback = await db.Feedback.SingleAsync(cancellationToken);
+        Assert.Equal((appointment, "appointment_feedback", 4.0), (feedback.AppointmentId, feedback.Type, feedback.Rating));
+
+        // The timestamp Prisma wrote comes back as the same instant, in UTC.
+        var read = await db.Appointments.SingleAsync(cancellationToken);
+        Assert.Equal((physician, "CONFIRMED"), (read.PhysicianId, read.Status));
+        Assert.Equal(new DateTime(2026, 12, 1, 12, 30, 0, DateTimeKind.Utc), read.ScheduledAt);
+        Assert.Equal(DateTimeKind.Utc, read.ScheduledAt.Kind);
     }
 
     [Fact]
@@ -40,6 +51,18 @@ public class ReportingDatabaseTests(ReportingApiFactory api) : DatabaseTest(api)
 
         var error = await Assert.ThrowsAsync<PostgresException>(() => db.Database.ExecuteSqlRawAsync(
             """UPDATE "Physician" SET name = name""", TestContext.Current.CancellationToken));
+
+        Assert.Equal(PostgresErrorCodes.ReadOnlySqlTransaction, error.SqlState);
+    }
+
+    [Fact]
+    public async Task PostgreSQL_refuses_bulk_updates_that_skip_SaveChanges()
+    {
+        using var scope = Api.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ReportingDbContext>();
+
+        var error = await Assert.ThrowsAsync<PostgresException>(() => db.Physicians.ExecuteUpdateAsync(
+            setters => setters.SetProperty(p => p.Name, "x"), TestContext.Current.CancellationToken));
 
         Assert.Equal(PostgresErrorCodes.ReadOnlySqlTransaction, error.SqlState);
     }

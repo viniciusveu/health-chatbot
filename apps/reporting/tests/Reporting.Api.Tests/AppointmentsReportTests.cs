@@ -63,12 +63,17 @@ public class AppointmentsReportTests(ReportingApiFactory api) : DatabaseTest(api
         Assert.Equal(["from must be earlier than to."], problem!.Errors["from"]);
     }
 
-    [Fact]
-    public async Task It_answers_a_malformed_date_with_400()
+    [Theory]
+    [InlineData("yesterday")]
+    [InlineData("2026-12-01T00:00:00")]
+    public async Task It_answers_a_malformed_or_ambiguous_date_with_400(string from)
     {
         var response = await Client.GetAsync(
-            "/reports/appointments?from=yesterday", TestContext.Current.CancellationToken);
+            $"/reports/appointments?from={from}", TestContext.Current.CancellationToken);
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<ValidationProblemDetails>(
+            TestContext.Current.CancellationToken);
+        Assert.Equal([ReportPeriod.BoundFormatError], problem!.Errors["from"]);
     }
 }

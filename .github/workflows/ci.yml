@@ -124,6 +124,8 @@ jobs:
         image: pgvector/pgvector:pg17
         env:
           POSTGRES_PASSWORD: postgres
+          # The tests empty the tables, so they refuse a name without _test.
+          POSTGRES_DB: reporting_test
         ports:
           - 5432:5432
         options: >-
@@ -135,8 +137,8 @@ jobs:
     env:
       # The schema comes from Prisma, as in production: `prisma db push`
       # below, then the .NET tests against it.
-      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
-      REPORTING_TEST_DATABASE: Host=localhost;Port=5432;Database=postgres;Username=postgres;Password=postgres
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/reporting_test
+      REPORTING_TEST_DATABASE: Host=localhost;Port=5432;Database=reporting_test;Username=postgres;Password=postgres
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       DOTNET_NOLOGO: '1'
 
@@ -160,6 +162,8 @@ jobs:
         uses: actions/setup-dotnet@v6
         with:
           global-json-file: apps/reporting/global.json
+          cache: true
+          cache-dependency-path: apps/reporting/**/packages.lock.json
 
       - name: Restore (locked)
         working-directory: apps/reporting
