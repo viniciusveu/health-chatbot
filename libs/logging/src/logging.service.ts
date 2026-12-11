@@ -41,6 +41,11 @@ export class LoggingService {
     return this.loggingRepository.findByIdempotencyKey(idempotencyKey);
   }
 
+  /** The row of event or message `id`, if there is one */
+  async findById(id: number): Promise<LogDto | null> {
+    return this.loggingRepository.findById(id);
+  }
+
   /**
    * Registers an incoming event. With `outbox`, the messages it builds from
    * the new event id are saved in the same transaction, and the outbox relay

@@ -21,7 +21,11 @@ const mockAppointmentRepository = {
 const mockLoggingService = {
   eventProcessed: jest.fn(),
   eventSkipped: jest.fn(),
+  findById: jest.fn(),
 };
+
+/** When the event was received (its MessageLog row) */
+const eventReceivedAt = new Date(Date.now() - 60 * 60 * 1000);
 
 const mockOutboxRelay = {
   nudge: jest.fn(),
@@ -44,6 +48,9 @@ describe('AppointmentCreatedUseCase', () => {
   beforeEach(async () => {
     // Reset mocks before each test
     jest.clearAllMocks();
+    mockLoggingService.findById.mockResolvedValue({
+      receivedAt: eventReceivedAt,
+    });
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -168,7 +175,7 @@ describe('AppointmentCreatedUseCase', () => {
     });
 
     it.each([AppointmentStatus.CONFIRMED, AppointmentStatus.CANCELLED])(
-      'skips the event of a %s appointment, before calling the LLM',
+      'skips the event of an appointment %s after it, before calling the LLM',
       async (status) => {
         const logSpy = jest
           .spyOn(Logger.prototype, 'log')
@@ -176,15 +183,19 @@ describe('AppointmentCreatedUseCase', () => {
         mockAppointmentRepository.getAppointmentById.mockResolvedValueOnce({
           ...mockAppointment,
           status,
+          status_changed_at: new Date(eventReceivedAt.getTime() + 1000),
         });
 
         await useCase.execute(eventData);
 
+        expect(mockLoggingService.findById).toHaveBeenCalledWith(
+          eventData.eventId,
+        );
         expect(mockLoggingService.eventSkipped).toHaveBeenCalledWith(
           eventData.eventId,
         );
         expect(logSpy).toHaveBeenCalledWith(
-          `Event ${eventData.eventId} skipped: appointment 123 is ${status}`,
+          `Event ${eventData.eventId} skipped: appointment 123 was ${status} after the event`,
         );
         expect(mockGenerativeAI.generateContent).not.toHaveBeenCalled();
         expect(mockLoggingService.eventProcessed).not.toHaveBeenCalled();
@@ -193,6 +204,46 @@ describe('AppointmentCreatedUseCase', () => {
         logSpy.mockRestore();
       },
     );
+
+    it('still asks about an appointment confirmed before the event, as a rescheduled one', async () => {
+      mockAppointmentRepository.getAppointmentById.mockResolvedValueOnce({
+        ...mockAppointment,
+        status: AppointmentStatus.CONFIRMED,
+        status_changed_at: new Date(eventReceivedAt.getTime() - 1000),
+      });
+      mockGenerativeAI.generateContent.mockResolvedValueOnce('Olá');
+
+      await useCase.execute(eventData);
+
+      expect(mockLoggingService.eventSkipped).not.toHaveBeenCalled();
+      expect(mockGenerativeAI.generateContent).toHaveBeenCalledTimes(1);
+      expect(mockLoggingService.eventProcessed).toHaveBeenCalledWith(
+        expect.objectContaining({ id: eventData.eventId, msgContent: 'Olá' }),
+        expect.any(Function),
+      );
+    });
+
+    it('records an error when the skip cannot be saved', async () => {
+      mockAppointmentRepository.getAppointmentById.mockResolvedValueOnce({
+        ...mockAppointment,
+        date_time: new Date(Date.now() - 60 * 1000),
+      });
+      mockLoggingService.eventSkipped.mockRejectedValueOnce(
+        new Error('claim taken over'),
+      );
+
+      await useCase.execute(eventData);
+
+      expect(errorLogSpy).toHaveBeenCalledWith(
+        `Event ${eventData.eventId} failed (Error)`,
+        expect.stringContaining('at '),
+      );
+      expect(mockLoggingService.eventProcessed).toHaveBeenCalledWith({
+        id: eventData.eventId,
+        msgError: expect.stringContaining('claim taken over'),
+      });
+      expect(mockGenerativeAI.generateContent).not.toHaveBeenCalled();
+    });
 
     it('skips the event once the appointment has started', async () => {
       mockAppointmentRepository.getAppointmentById.mockResolvedValueOnce({

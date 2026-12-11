@@ -33,12 +33,12 @@ export class GetAppointmentFeedbackUseCase {
 
       // A late or replayed event whose message no longer applies is skipped,
       // before the LLM is called.
-      const stale = staleReason(
-        ContextOptions.COLLECT_FEEDBACK,
-        appointment,
-        new Date(),
-        await this.feedbackRepository.hasAppointmentFeedback(appointment.id),
-      );
+      const stale = staleReason(ContextOptions.COLLECT_FEEDBACK, appointment, {
+        now: new Date(),
+        hasFeedback: await this.feedbackRepository.hasAppointmentFeedback(
+          appointment.id,
+        ),
+      });
       if (stale) {
         this.logger.log(`Event ${data.eventId} skipped: ${stale}`);
         await this.loggingService.eventSkipped(data.eventId);

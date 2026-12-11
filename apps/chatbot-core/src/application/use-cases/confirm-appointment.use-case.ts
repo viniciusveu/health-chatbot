@@ -34,7 +34,11 @@ export class ConfirmAppointmentUseCase {
       const stale = staleReason(
         ContextOptions.CONFIRM_APPOINTMENT,
         appointment,
-        new Date(),
+        {
+          now: new Date(),
+          receivedAt: (await this.loggingService.findById(data.eventId))
+            ?.receivedAt,
+        },
       );
       if (stale) {
         this.logger.log(`Event ${data.eventId} skipped: ${stale}`);
@@ -42,7 +46,7 @@ export class ConfirmAppointmentUseCase {
         return;
       }
 
-      const textPrompt = `Generate a short, natural-sounding WhatsApp message in Portuguese, askink the patient if they want to confirm the tomorrow appointment with Sim or Não. 
+      const textPrompt = `Generate a short, natural-sounding WhatsApp message in Portuguese, asking the patient if they want to confirm their upcoming appointment with Sim or Não. 
         
         Use the following details:
         - Patient's first name: ${appointment.Patient.name}

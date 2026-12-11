@@ -34,7 +34,11 @@ export class AppointmentCreatedUseCase {
       const stale = staleReason(
         ContextOptions.APPOINTMENT_CREATED,
         appointment,
-        new Date(),
+        {
+          now: new Date(),
+          receivedAt: (await this.loggingService.findById(data.eventId))
+            ?.receivedAt,
+        },
       );
       if (stale) {
         this.logger.log(`Event ${data.eventId} skipped: ${stale}`);

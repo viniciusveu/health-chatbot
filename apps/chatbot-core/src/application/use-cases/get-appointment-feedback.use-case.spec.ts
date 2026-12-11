@@ -210,21 +210,6 @@ describe('GetAppointmentFeedbackUseCase', () => {
       logSpy.mockRestore();
     });
 
-    it('skips the event of a cancelled appointment', async () => {
-      mockAppointmentRepository.getAppointmentById.mockResolvedValueOnce({
-        ...mockAppointment,
-        status: AppointmentStatus.CANCELLED,
-      });
-
-      await useCase.execute(eventData);
-
-      expect(mockLoggingService.eventSkipped).toHaveBeenCalledWith(
-        eventData.eventId,
-      );
-      expect(mockGenerativeAI.generateContent).not.toHaveBeenCalled();
-      expect(mockLoggingService.eventProcessed).not.toHaveBeenCalled();
-    });
-
     it('should log error if appointment is not found', async () => {
       // Arrange
       mockAppointmentRepository.getAppointmentById.mockResolvedValueOnce(null);

@@ -20,7 +20,7 @@ export class AppointmentRepositoryPrisma implements AppointmentRepositoryInterfa
   ): Promise<any> {
     return this.prisma.appointment.update({
       where: { id: appointmentId },
-      data: { status },
+      data: { status, status_changed_at: new Date() },
     });
   }
 }
