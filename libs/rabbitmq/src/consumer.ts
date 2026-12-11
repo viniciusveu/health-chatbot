@@ -28,6 +28,25 @@ interface Delivery {
  */
 export const CLAIM_RETRIES_HEADER = 'claim-retries';
 
+/**
+ * `headers` without the dead-letter history the broker adds (x-death,
+ * x-first-death-*, x-last-death-*). A client must not republish it:
+ * RabbitMQ 4 no longer updates it, so it would go stale. The broker writes
+ * a new one if the message is dead-lettered again.
+ */
+export function withoutDeathHeaders(
+  headers: Record<string, any> = {},
+): Record<string, any> {
+  return Object.fromEntries(
+    Object.entries(headers).filter(
+      ([name]) =>
+        name !== 'x-death' &&
+        !name.startsWith('x-first-death-') &&
+        !name.startsWith('x-last-death-'),
+    ),
+  );
+}
+
 /** The part of amqplib's ConfirmChannel that settles and republishes */
 interface DeliveryChannel {
   ack(message: unknown): void;
@@ -122,7 +141,7 @@ export async function retryLater(
   queue: string,
 ): Promise<boolean> {
   const message = context.getMessage() as Delivery;
-  const headers = message.properties.headers ?? {};
+  const headers = withoutDeathHeaders(message.properties.headers);
   const retries = Number(headers[CLAIM_RETRIES_HEADER] ?? 0);
   if (retries >= CLAIM_RETRY_MAX) {
     await deadLetter(context, queue);

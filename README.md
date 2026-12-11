@@ -117,7 +117,7 @@ sequenceDiagram
   whose claim was taken over cannot overwrite it. Messages whose handling throws (a database
   error, say), that have no valid id or that wait past the queue's TTL go to `<queue>.dlq`.
   Failures a handler expects, such as a failed LLM call or Twilio send, are recorded in
-  `MessageLog` and acked.
+  `MessageLog` and acked. `npm run dlq` lists the dead letters and replays them.
 - Twilio sends are retried with exponential backoff and full jitter, but only on errors where
   the message certainly was not sent (429, 503, connection refused). The Messages API has no
   idempotency key, so a blind retry could text a patient twice.
@@ -187,6 +187,15 @@ docker compose run --rm assistant-worker assistant-ingest   # embed the knowledg
 - HubSpot setup (pipeline, properties and webhook subscription) is described in
   [docs/hubspot.md](docs/hubspot.md).
 
+Dead letters (messages that failed, could not be handled or expired) wait in `<queue>.dlq`.
+List them, by pattern and event id only, and move them back to their queue once the cause is
+fixed. Consumers skip a message that was already handled, so replaying is safe:
+
+```bash
+npm run dlq -- list chatbot_queue                    # chatbot_queue, message_worker_queue, integrations_queue
+npm run dlq -- replay message_worker_queue --limit 50
+```
+
 Tests:
 
 ```bash
@@ -222,11 +231,11 @@ docs/               integration guides
 
 ## Known limitations and next steps
 
-- **Dead letters wait for an operator.** The Nest queues keep them in `<queue>.dlq`, but
-  there is no replay command yet; moving them back to their queue is the next step. One case
-  lands there that recovery could handle by itself: the queues keep a 120 s TTL, and RabbitMQ
-  keeps a message's expiry when it delivers it again, so a consumer that dies after a handler
-  ran for over two minutes leaves an expired message. A longer TTL needs the queues recreated.
+- **Dead letters wait for an operator** to replay them (`npm run dlq`); nothing alerts on a
+  growing `<queue>.dlq` yet. One case lands there that recovery could handle by itself: the
+  queues keep a 120 s TTL, and RabbitMQ keeps a message's expiry when it delivers it again, so
+  a consumer that dies after a handler ran for over two minutes leaves an expired message. A
+  longer TTL needs the queues recreated.
 - **Conversation state** is derived from the last outbound message. A dedicated conversation
   table would make multi-step flows explicit.
 - **Data protection.** Messages and assistant questions can contain health data (sensitive under
