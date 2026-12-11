@@ -3,6 +3,7 @@
 ![NestJS](https://img.shields.io/badge/NestJS-12-E0234E)
 ![Prisma](https://img.shields.io/badge/Prisma-7-2D3748)
 ![Python](https://img.shields.io/badge/Python-3.14-3776AB)
+![.NET](https://img.shields.io/badge/.NET-10-512BD4)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
 # Health Chatbot
@@ -14,7 +15,8 @@ and to the CRM. Patients can also ask free-form questions, answered by a **LangG
 with **RAG** over the clinic's own documents. The agent cites its source or hands the
 conversation to the team.
 
-Built as a NestJS monorepo plus a Python AI service, connected by RabbitMQ.
+Built as a NestJS monorepo plus a Python AI service, connected by RabbitMQ, with a read-only
+reporting API in C#/.NET for the clinic's managers.
 
 ## Architecture
 
@@ -29,6 +31,7 @@ flowchart LR
         CC[chatbot-core<br/>NestJS · RMQ]
         MW[message-worker<br/>NestJS · HTTP + RMQ]
         AW[assistant-worker<br/>Python · LangGraph]
+        RP[reporting<br/>.NET · HTTP]
     end
 
     MQ{{RabbitMQ}}
@@ -51,6 +54,7 @@ flowchart LR
     EW -- "patient_rating" --> HS
     CC & EW & MW --- DB
     AW --- DB
+    RP -- "read-only" --> DB
     CC -. "personalized messages" .-> LLM
     AW -. "embeddings, answers" .-> LLM
 ```
@@ -61,6 +65,7 @@ flowchart LR
 | `chatbot-core` | Conversation logic (clean architecture use cases). Generates messages through a `TextGenerator` port (Gemini adapter by default), owns the conversation state, and routes everything that is not an answer to a pending question to the assistant. |
 | `message-worker` | WhatsApp gateway. Sends through Twilio with retries and receives Twilio webhooks. |
 | `assistant-worker` | Python RAG agent: retrieves from pgvector, answers with a citation, or hands off. See [apps/assistant](apps/assistant/README.md). |
+| `reporting` | Read-only reports for managers (appointments by status, ratings per physician), with ASP.NET Core minimal APIs and EF Core over the Prisma schema. See [apps/reporting](apps/reporting/README.md). |
 
 ## Patient journey
 
@@ -154,14 +159,29 @@ sequenceDiagram
 - An offline evaluation reports hit@k, MRR, the threshold that best separates in-scope from
   out-of-scope questions, and the agent's route accuracy.
 
+**Reporting (C#/.NET 10)**
+- EF Core maps the tables Prisma owns, without migrations, and only the columns the reports
+  need: no patient name, contact, reason or comment is mapped, so none can leak. The service
+  is read-only in code (`SaveChanges` throws) and in each PostgreSQL session
+  (`default_transaction_read_only`), which also stops raw SQL and bulk updates.
+- Prisma's UTC timestamps without a time zone go through one value converter. Periods need an
+  explicit offset, so a clinic in São Paulo gets its own month, not UTC's.
+- A corrected rating counts once: the report averages each appointment's latest rating, with a
+  `NOT EXISTS` anti-join written in LINQ.
+- The aggregation runs in PostgreSQL (`GROUP BY` and subqueries from LINQ). Errors are RFC 9457
+  problem details. The tests run the real app (`WebApplicationFactory`) against the schema
+  `prisma db push` creates, so a schema change that breaks the mapping fails CI.
+
 **Quality**
 - GitHub Actions runs lint, Jest with coverage, and builds for every Nest app. It also runs
   ruff and pytest against real PostgreSQL + pgvector and RabbitMQ service containers, and
-  builds the assistant's Docker image.
+  builds the assistant's Docker image. The .NET job checks the format, builds with warnings
+  as errors, tests against PostgreSQL and builds the reporting image.
 
 ## Running locally
 
-Requirements: Docker, Node.js 26 (see `.nvmrc`), and [uv](https://docs.astral.sh/uv/) for the assistant.
+Requirements: Docker, Node.js 26 (see `.nvmrc`), [uv](https://docs.astral.sh/uv/) for the assistant,
+and the [.NET 10 SDK](https://dotnet.microsoft.com/download) to work on the reporting service.
 
 ```bash
 cp .env.example .env              # fill in GOOGLE_API_KEY and Twilio; HubSpot is optional
@@ -186,6 +206,8 @@ docker compose run --rm assistant-worker assistant-ingest   # embed the knowledg
   `LLM_PROVIDER=fake` replaces the LLM, so the whole flow runs and is logged in `MessageLog`.
 - HubSpot setup (pipeline, properties and webhook subscription) is described in
   [docs/hubspot.md](docs/hubspot.md).
+- The reports are at `http://localhost:5100/reports/...`, described by
+  `http://localhost:5100/openapi/v1.json`. See [apps/reporting](apps/reporting/README.md).
 
 Dead letters (messages that failed, could not be handled or expired) wait in `<queue>.dlq`.
 List them, by pattern and event id only, and move them back to their queue once the cause is
@@ -202,7 +224,8 @@ Tests:
 npm ci && npx prisma generate
 npm run lint:check && npm run typecheck && npm run test:ci
 
-cd apps/assistant && uv sync && uv run pytest    # see apps/assistant/README.md for integration tests
+(cd apps/assistant && uv sync && uv run pytest)  # see apps/assistant/README.md for integration tests
+(cd apps/reporting && dotnet test)               # needs a test database: see apps/reporting/README.md
 ```
 
 NestJS 12 ships as ESM, and Jest loads it only with `--experimental-vm-modules`. The npm scripts
@@ -217,6 +240,7 @@ apps/
   event-worker/     REST API, HubSpot webhook and write-back (NestJS)
   message-worker/   Twilio send/receive (NestJS)
   assistant/        LangGraph RAG agent, evaluation and RabbitMQ worker (Python)
+  reporting/        read-only reports API (C#, ASP.NET Core, EF Core)
 libs/
   auth/             client-credentials login and JWT guard
   database/         Prisma and Knex repositories

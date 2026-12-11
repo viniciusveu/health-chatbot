@@ -125,6 +125,24 @@ services:
       - rabbitmq
       - postgres
 
+  reporting:
+    container_name: reporting
+    build:
+      context: ./apps/reporting
+    ports:
+      - "5100:8080"
+    # Starts without the database: /health answers Unhealthy until
+    # PostgreSQL does, and the reports need the tables Prisma creates.
+    restart: unless-stopped
+    environment:
+      # .NET reads ConnectionStrings:Reporting from this variable (__ is the
+      # section separator). The service opens every session read-only.
+      - ConnectionStrings__Reporting=Host=postgres;Port=5432;Database=health_chatbot;Username=postgres;Password=postgres
+    networks:
+      - chatbot_net
+    depends_on:
+      - postgres
+
 volumes:
   postgres_data:
 

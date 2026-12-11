@@ -11,3 +11,4 @@ libs/database/src/generated
 coverage
 apps/assistant/.venv
 **/__pycache__
+apps/reporting
