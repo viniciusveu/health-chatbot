@@ -8,12 +8,24 @@ import { QueuesEnum } from '../enums/queues.enum';
  */
 export const INTEGRATIONS_QUEUE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
+export function rabbitMqUrl(): string {
+  return process.env.RABBITMQ_URL || 'amqp://localhost:5672';
+}
+
+/**
+ * Where the broker moves a message of `queue` that expired or that its
+ * consumer rejected (dead letters), through the default exchange.
+ */
+export function deadLetterQueueOf(queue: string): string {
+  return `${queue}.dlq`;
+}
+
 export function generateQueueOptions(
   queueName: string,
   ttl: number = 120_000,
 ): Record<string, any> {
   return {
-    urls: [process.env.RABBITMQ_URL || 'amqp://localhost:5672'],
+    urls: [rabbitMqUrl()],
     queue: queueName,
     // Messages are written to disk, so a broker restart does not lose them
     // (the queues are durable too).
@@ -22,7 +34,7 @@ export function generateQueueOptions(
       durable: true,
       arguments: {
         'x-dead-letter-exchange': '',
-        'x-dead-letter-routing-key': `${queueName}.dlq`,
+        'x-dead-letter-routing-key': deadLetterQueueOf(queueName),
         'x-message-ttl': ttl,
       },
     },

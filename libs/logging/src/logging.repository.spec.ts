@@ -13,7 +13,8 @@ describe('LoggingRepository', () => {
     mockLoggingRepository = {
       create: jest.fn(),
       update: jest.fn(),
-      updateIfStatus: jest.fn(),
+      claim: jest.fn(),
+      renewClaim: jest.fn(),
       findByContactInfo: jest.fn(),
       findByIdempotencyKey: jest.fn(),
     };
@@ -82,19 +83,36 @@ describe('LoggingRepository', () => {
     });
   });
 
-  describe('updateIfStatus', () => {
-    it('returns whether the repository updated the row', async () => {
-      (mockLoggingRepository.updateIfStatus as jest.Mock).mockResolvedValue(
-        true,
-      );
+  describe('claim', () => {
+    it('returns the outcome of the repository claim', async () => {
+      (mockLoggingRepository.claim as jest.Mock).mockResolvedValue({
+        outcome: 'held',
+      });
 
       await expect(
-        repository.updateIfStatus(1, { in: ['event_received'] }, {}),
-      ).resolves.toBe(true);
-      expect(mockLoggingRepository.updateIfStatus).toHaveBeenCalledWith(
+        repository.claim(
+          1,
+          { in: ['event_received'] },
+          'event_processing',
+          1000,
+        ),
+      ).resolves.toEqual({ outcome: 'held' });
+      expect(mockLoggingRepository.claim).toHaveBeenCalledWith(
         1,
         { in: ['event_received'] },
-        {},
+        'event_processing',
+        1000,
+      );
+    });
+
+    it('passes on a renewal', async () => {
+      (mockLoggingRepository.renewClaim as jest.Mock).mockResolvedValue(true);
+
+      await expect(repository.renewClaim(1, 'token', 1000)).resolves.toBe(true);
+      expect(mockLoggingRepository.renewClaim).toHaveBeenCalledWith(
+        1,
+        'token',
+        1000,
       );
     });
   });
@@ -110,6 +128,26 @@ describe('LoggingRepository', () => {
       await repository.update(id, data);
 
       expect(mockLoggingRepository.update).toHaveBeenCalledWith(id, data);
+    });
+
+    it('passes on the claim token that fences the update', async () => {
+      const outbox = jest.fn();
+
+      await repository.update(1, {}, outbox, 'tk');
+      await repository.update(2, {}, undefined, 'tk');
+
+      expect(mockLoggingRepository.update).toHaveBeenCalledWith(
+        1,
+        {},
+        outbox,
+        'tk',
+      );
+      expect(mockLoggingRepository.update).toHaveBeenCalledWith(
+        2,
+        {},
+        undefined,
+        'tk',
+      );
     });
   });
 

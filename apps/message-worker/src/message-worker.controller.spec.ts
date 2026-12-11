@@ -3,12 +3,40 @@ import { MessageWorkerController } from './message-worker.controller';
 import { MessageWorkerService } from './message-worker.service';
 import { MessageDataDto, type ReceivedMessageDto } from '@app/shared/dtos';
 import { TwilioSignatureGuard } from './guards/twilio-signature.guard';
+import { LoggingService } from '@app/logging';
+import { Logger } from '@nestjs/common';
+import type { RmqContext } from '@nestjs/microservices';
 
 // Create a mock implementation for the MessageWorkerService
 const mockMessageWorkerService = {
   sendMessage: jest.fn(),
   receiveMessage: jest.fn(),
 };
+const mockLoggingService = {
+  claimSend: jest.fn(),
+  holdClaim: jest.fn((_id: number, _token: string, run: () => unknown) =>
+    run(),
+  ),
+};
+
+/** A delivery's context, with the channel that settles it */
+function delivery() {
+  const channel = {
+    ack: jest.fn(),
+    nack: jest.fn(),
+    assertQueue: jest.fn().mockResolvedValue({}),
+    sendToQueue: jest.fn((_q, _c, _o, confirmed) => confirmed(null)),
+  };
+  const context = {
+    getMessage: () => ({
+      fields: { deliveryTag: 1 },
+      content: Buffer.from('{}'),
+      properties: { headers: {} },
+    }),
+    getChannelRef: () => channel,
+  } as unknown as RmqContext;
+  return { context, channel };
+}
 
 describe('MessageWorkerController', () => {
   let controller: MessageWorkerController;
@@ -16,6 +44,11 @@ describe('MessageWorkerController', () => {
   beforeEach(async () => {
     // Reset mocks before each test to ensure isolation
     jest.clearAllMocks();
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    mockLoggingService.claimSend.mockResolvedValue({
+      outcome: 'claimed',
+      token: 'token-a',
+    });
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [MessageWorkerController],
@@ -25,6 +58,7 @@ describe('MessageWorkerController', () => {
           provide: MessageWorkerService,
           useValue: mockMessageWorkerService,
         },
+        { provide: LoggingService, useValue: mockLoggingService },
       ],
     })
       .overrideGuard(TwilioSignatureGuard)
@@ -42,47 +76,99 @@ describe('MessageWorkerController', () => {
   // Tests for sendMessage (EventPattern)
   // ==========================================================================
   describe('sendMessage (EventPattern)', () => {
-    it('should call messageWorkerService.sendMessage with the received data', async () => {
-      // Arrange
-      const testData: MessageDataDto = {
-        contact: '+1112223333',
-        message: 'Test message via event',
-        eventId: 456,
-      };
+    const testData: MessageDataDto = {
+      contact: '+1112223333',
+      message: 'Test message via event',
+      eventId: 456,
+    };
 
-      // Act: Call the controller method simulating an event trigger
-      await controller.sendMessage(testData);
+    it('claims the event, sends the message, then acks it', async () => {
+      const { context, channel } = delivery();
 
-      // Assert: Verify the service method was called correctly
-      expect(mockMessageWorkerService.sendMessage).toHaveBeenCalledTimes(1);
+      await controller.sendMessage(testData, context);
+
+      expect(mockLoggingService.claimSend).toHaveBeenCalledWith(456);
+      expect(mockLoggingService.holdClaim).toHaveBeenCalledWith(
+        456,
+        'token-a',
+        expect.any(Function),
+      );
       expect(mockMessageWorkerService.sendMessage).toHaveBeenCalledWith(
         testData,
+      );
+      expect(channel.ack).toHaveBeenCalledTimes(1);
+      expect(channel.nack).not.toHaveBeenCalled();
+    });
+
+    it('acks, without sending it, a copy of a message already sent', async () => {
+      mockLoggingService.claimSend.mockResolvedValue({ outcome: 'done' });
+      const { context, channel } = delivery();
+
+      await controller.sendMessage(testData, context);
+
+      expect(mockMessageWorkerService.sendMessage).not.toHaveBeenCalled();
+      expect(channel.ack).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends a copy back to the queue later while another consumer holds the claim', async () => {
+      mockLoggingService.claimSend.mockResolvedValue({ outcome: 'held' });
+      const { context, channel } = delivery();
+
+      await controller.sendMessage(testData, context);
+
+      expect(mockMessageWorkerService.sendMessage).not.toHaveBeenCalled();
+      expect(channel.sendToQueue).toHaveBeenCalledWith(
+        'message_worker_queue.retry',
+        expect.any(Buffer),
+        expect.objectContaining({ expiration: '60000' }),
+        expect.any(Function),
+      );
+      expect(channel.ack).toHaveBeenCalledTimes(1);
+      expect(channel.nack).not.toHaveBeenCalled();
+    });
+
+    it('dead-letters a message whose event has no log row', async () => {
+      mockLoggingService.claimSend.mockResolvedValue({ outcome: 'missing' });
+      const { context, channel } = delivery();
+
+      await controller.sendMessage(testData, context);
+
+      expect(mockMessageWorkerService.sendMessage).not.toHaveBeenCalled();
+      expect(channel.nack).toHaveBeenCalledWith(
+        expect.anything(),
+        false,
+        false,
       );
     });
 
-    it('should handle potential errors from service.sendMessage gracefully (controller returns void)', async () => {
-      // Arrange
-      const testData: MessageDataDto = {
-        contact: '+1112224444',
-        message: 'Test message causing error',
-        eventId: 457,
-      };
-      const serviceError = new Error('Service failed to send');
-      // Make the mocked service method throw an error
-      mockMessageWorkerService.sendMessage.mockRejectedValueOnce(serviceError);
+    it('dead-letters a message without a valid eventId, without claiming anything', async () => {
+      const { context, channel } = delivery();
 
-      // Act & Assert: Expect the controller method to propagate the error
-      // Since the controller method itself doesn't have a try/catch,
-      // the error thrown by the service will bubble up.
-      await expect(controller.sendMessage(testData)).rejects.toThrow(
+      await controller.sendMessage(
+        { ...testData, eventId: undefined },
+        context,
+      );
+
+      expect(mockLoggingService.claimSend).not.toHaveBeenCalled();
+      expect(mockMessageWorkerService.sendMessage).not.toHaveBeenCalled();
+      expect(channel.nack).toHaveBeenCalledWith(
+        expect.anything(),
+        false,
+        false,
+      );
+    });
+
+    it('leaves a delivery whose send threw to Nest, which dead-letters it', async () => {
+      // nackOnInternalError: settling it here too would close the channel.
+      const serviceError = new Error('Service failed to send');
+      mockMessageWorkerService.sendMessage.mockRejectedValueOnce(serviceError);
+      const { context, channel } = delivery();
+
+      await expect(controller.sendMessage(testData, context)).rejects.toThrow(
         serviceError,
       );
-
-      // Verify the service method was still called
-      expect(mockMessageWorkerService.sendMessage).toHaveBeenCalledTimes(1);
-      expect(mockMessageWorkerService.sendMessage).toHaveBeenCalledWith(
-        testData,
-      );
+      expect(channel.ack).not.toHaveBeenCalled();
+      expect(channel.nack).not.toHaveBeenCalled();
     });
   });
 

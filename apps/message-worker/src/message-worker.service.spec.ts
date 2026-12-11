@@ -1,5 +1,8 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { MessageWorkerService } from './message-worker.service';
+import {
+  MessageWorkerService,
+  SENT_UPDATE_RETRY,
+} from './message-worker.service';
 import { LoggingService } from '@app/logging';
 import { OutboxRelay } from '@app/outbox';
 import type { OutboxFor } from '@app/database';
@@ -14,7 +17,6 @@ const mockLoggingService = {
   messageSent: jest.fn(),
   messageReceived: jest.fn(),
   findByIdempotencyKey: jest.fn(),
-  claimSend: jest.fn(),
 };
 
 const mockOutboxRelay = {
@@ -52,7 +54,6 @@ describe('MessageWorkerService', () => {
   beforeEach(async () => {
     // Reset mocks before each test
     jest.clearAllMocks();
-    mockLoggingService.claimSend.mockResolvedValue(true);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -136,48 +137,61 @@ describe('MessageWorkerService', () => {
       expect(loggedText()).not.toContain(testData.message);
     });
 
-    it('claims the send first, so a second copy of the message is skipped', async () => {
-      mockLoggingService.claimSend.mockResolvedValueOnce(false);
-
-      await service.sendMessage(testData);
-
-      expect(mockLoggingService.claimSend).toHaveBeenCalledWith(123);
-      expect(mockTwilioService.sendWhatsappMessage).not.toHaveBeenCalled();
-      expect(mockLoggingService.messageSent).not.toHaveBeenCalled();
-      expect(loggedText()).toContain(
-        'Event 123 was already sent, copy skipped',
-      );
-    });
-
-    it('skips a message without a valid eventId, without claiming anything', async () => {
-      await service.sendMessage({ ...testData, eventId: undefined });
-
-      expect(mockLoggingService.claimSend).not.toHaveBeenCalled();
-      expect(mockTwilioService.sendWhatsappMessage).not.toHaveBeenCalled();
-    });
-
-    it('does not record a sent message as failed when only the MessageLog update fails', async () => {
-      // Arrange
-      const loggingError = new Error('Logging DB Error');
-      mockTwilioService.sendWhatsappMessage.mockResolvedValueOnce(mockSid);
-      mockLoggingService.messageSent.mockRejectedValueOnce(loggingError);
-
-      // Act
-      await service.sendMessage(testData);
-
-      // Assert
-      expect(mockTwilioService.sendWhatsappMessage).toHaveBeenCalledTimes(1);
-      // One attempt to record the sid; no "send failed" written over it.
-      expect(mockLoggingService.messageSent).toHaveBeenCalledTimes(1);
-      expect(mockLoggingService.messageSent).toHaveBeenCalledWith({
-        id: testData.eventId,
-        sid: mockSid,
+    describe('when the MessageLog update after the send fails', () => {
+      beforeEach(() => jest.useFakeTimers());
+      afterEach(() => {
+        jest.useRealTimers();
+        mockLoggingService.messageSent.mockReset();
       });
-      expect(Logger.prototype.error).toHaveBeenCalledWith(
-        `Event 123: sent as ${mockSid}, but MessageLog was not updated (Error)`,
-        expect.stringContaining('at '),
-      );
-      expect(loggedText()).not.toContain('send failed');
+
+      /** Runs sendMessage through its backoff delays */
+      const sendThroughRetries = async () => {
+        const sent = service.sendMessage(testData);
+        await jest.runAllTimersAsync();
+        await sent;
+      };
+
+      it('records the sid on a retry', async () => {
+        mockTwilioService.sendWhatsappMessage.mockResolvedValueOnce(mockSid);
+        mockLoggingService.messageSent
+          .mockRejectedValueOnce(new Error('db blip'))
+          .mockResolvedValueOnce(undefined);
+
+        await sendThroughRetries();
+
+        expect(mockTwilioService.sendWhatsappMessage).toHaveBeenCalledTimes(1);
+        expect(mockLoggingService.messageSent).toHaveBeenCalledTimes(2);
+        expect(mockLoggingService.messageSent).toHaveBeenLastCalledWith({
+          id: testData.eventId,
+          sid: mockSid,
+        });
+        expect(Logger.prototype.error).not.toHaveBeenCalled();
+      });
+
+      it('does not record a sent message as failed when every retry fails', async () => {
+        const loggingError = new Error('Logging DB Error');
+        mockTwilioService.sendWhatsappMessage.mockResolvedValueOnce(mockSid);
+        mockLoggingService.messageSent.mockRejectedValue(loggingError);
+
+        await sendThroughRetries();
+
+        // Sent once; only the sid is retried, and no "send failed" is
+        // written over it.
+        expect(mockTwilioService.sendWhatsappMessage).toHaveBeenCalledTimes(1);
+        expect(mockLoggingService.messageSent).toHaveBeenCalledTimes(
+          SENT_UPDATE_RETRY.retries + 1,
+        );
+        expect(
+          mockLoggingService.messageSent.mock.calls.every(
+            ([data]) => data.sid === mockSid && !data.msgError,
+          ),
+        ).toBe(true);
+        expect(Logger.prototype.error).toHaveBeenCalledWith(
+          `Event 123: sent as ${mockSid}, but MessageLog was not updated (Error)`,
+          expect.stringContaining('at '),
+        );
+        expect(loggedText()).not.toContain('send failed');
+      });
     });
   });
 

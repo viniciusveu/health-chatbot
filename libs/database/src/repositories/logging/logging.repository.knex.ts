@@ -1,8 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { KnexService } from '@app/database/knex.service';
 import type {
+  Claim,
   LoggingRepositoryInterface,
-  StatusCondition,
 } from './logging.repository.interface';
 import type { OutboxFor } from '../outbox/outbox.repository.interface';
 import { OUTBOX_NEEDS_PRISMA } from '../outbox/outbox.repository.knex';
@@ -31,18 +31,13 @@ export class LoggingRepositoryKnex implements LoggingRepositoryInterface {
     await this.knexService.db('msgLogging').where({ id }).update(data);
   }
 
-  async updateIfStatus(
-    id: number,
-    status: StatusCondition,
-    data: Partial<LogDto>,
-  ): Promise<boolean> {
-    const query = this.knexService.db('msgLogging').where({ id });
-    const count = await (
-      'in' in status
-        ? query.whereIn('status', status.in)
-        : query.whereNotIn('status', status.notIn)
-    ).update(data);
-    return count === 1;
+  // Claims are only taken for messages from the outbox, which needs Prisma.
+  async claim(): Promise<Claim> {
+    throw new Error(OUTBOX_NEEDS_PRISMA);
+  }
+
+  async renewClaim(): Promise<boolean> {
+    throw new Error(OUTBOX_NEEDS_PRISMA);
   }
 
   async findByContactInfo(contactInfo: string): Promise<LogDto[]> {

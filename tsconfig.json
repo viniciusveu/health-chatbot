@@ -55,6 +55,12 @@
       "@app/outbox/*": [
         "./libs/outbox/src/*"
       ],
+      "@app/rabbitmq": [
+        "./libs/rabbitmq/src"
+      ],
+      "@app/rabbitmq/*": [
+        "./libs/rabbitmq/src/*"
+      ],
       "@app/shared": [
         "./libs/shared/src"
       ],

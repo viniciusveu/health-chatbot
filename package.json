@@ -105,6 +105,7 @@
       "^@app/hubspot(|/.*)$": "<rootDir>/libs/hubspot/src/$1",
       "^@app/logging(|/.*)$": "<rootDir>/libs/logging/src/$1",
       "^@app/outbox(|/.*)$": "<rootDir>/libs/outbox/src/$1",
+      "^@app/rabbitmq(|/.*)$": "<rootDir>/libs/rabbitmq/src/$1",
       "^@app/shared(|/.*)$": "<rootDir>/libs/shared/src/$1"
     }
   },

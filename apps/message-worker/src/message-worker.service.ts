@@ -1,10 +1,21 @@
 import { LoggingService } from '@app/logging';
 import { messageReceived, OutboxRelay } from '@app/outbox';
 import { MessageDataDto } from '@app/shared/dtos';
-import { describeError, stackFrames } from '@app/shared/helpers';
+import {
+  describeError,
+  retryWithBackoff,
+  stackFrames,
+} from '@app/shared/helpers';
 import { Injectable, Logger } from '@nestjs/common';
 import { TwilioService } from './twilio.service';
 import { ConfigService } from '@nestjs/config';
+
+/** Retries of the MessageLog update after a send: at most about 8 s in all */
+export const SENT_UPDATE_RETRY = {
+  retries: 4,
+  baseDelayMs: 500,
+  maxDelayMs: 4_000,
+};
 
 @Injectable()
 export class MessageWorkerService {
@@ -17,18 +28,8 @@ export class MessageWorkerService {
     private readonly configService: ConfigService,
   ) {}
 
+  /** Sends a message whose event the caller has claimed (claimSend). */
   async sendMessage(data: MessageDataDto): Promise<void> {
-    // The outbox delivers at least once, and a patient must not get the
-    // same WhatsApp twice: only the first copy is sent.
-    if (!Number.isInteger(data.eventId)) {
-      this.logger.warn('Message to send without a valid eventId, skipped');
-      return;
-    }
-    if (!(await this.loggingService.claimSend(data.eventId))) {
-      this.logger.warn(`Event ${data.eventId} was already sent, copy skipped`);
-      return;
-    }
-
     // The event id only: the payload holds the patient's number and message.
     this.logger.log(`Sending message for event ${data.eventId}`);
 
@@ -49,9 +50,14 @@ export class MessageWorkerService {
     }
 
     try {
-      await this.loggingService.messageSent({ id: data.eventId, sid });
+      // Retried: a row left in message_sending could be taken over by a
+      // later copy once the claim runs out, and sent a second time.
+      await retryWithBackoff(
+        () => this.loggingService.messageSent({ id: data.eventId, sid }),
+        { ...SENT_UPDATE_RETRY, shouldRetry: () => true },
+      );
     } catch (error) {
-      // Sent all the same: a retry would message the patient twice.
+      // Sent all the same: sending again would message the patient twice.
       this.logger.error(
         `Event ${data.eventId}: sent as ${sid}, but MessageLog was not updated (${describeError(error)})`,
         stackFrames(error),
