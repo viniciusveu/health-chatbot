@@ -248,7 +248,7 @@ export class OutboxRelay implements OnApplicationBootstrap, OnModuleDestroy {
    */
   private async publish(message: PendingOutboxMessage): Promise<void> {
     const client = this.clientFor(message.queue);
-    const span = tracer.startSpan(
+    const span = tracer().startSpan(
       `send ${message.queue}`,
       {
         kind: SpanKind.PRODUCER,
@@ -260,12 +260,12 @@ export class OutboxRelay implements OnApplicationBootstrap, OnModuleDestroy {
       },
       contextFromHeaders(message.traceContext),
     );
-    const record = new RmqRecordBuilder(message.payload)
-      .setOptions({
-        headers: traceHeadersOf(trace.setSpan(ROOT_CONTEXT, span)),
-      })
-      .build();
     try {
+      const record = new RmqRecordBuilder(message.payload)
+        .setOptions({
+          headers: traceHeadersOf(trace.setSpan(ROOT_CONTEXT, span)),
+        })
+        .build();
       await lastValueFrom(
         client
           .emit(message.pattern, record)

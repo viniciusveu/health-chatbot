@@ -447,8 +447,10 @@ describe('OutboxRelay', () => {
         traceparent: `00-${saved.traceId}-${saved.spanId}-01`,
       },
     });
+    const recordOf = (client: ReturnType<typeof buildClient>) =>
+      client.emit.mock.calls[0][1] as RmqRecord;
     const headersOf = (client: ReturnType<typeof buildClient>) =>
-      (client.emit.mock.calls[0][1] as RmqRecord).options?.headers;
+      recordOf(client).options?.headers;
 
     beforeAll(() => {
       context.setGlobalContextManager(new AsyncLocalStorageContextManager());
@@ -480,15 +482,41 @@ describe('OutboxRelay', () => {
       expect(span.attributes).toEqual({
         'messaging.system': 'rabbitmq',
         'messaging.operation.type': 'send',
+        'messaging.operation.name': 'send',
         'messaging.destination.name': 'chatbot_queue',
+        'messaging.rabbitmq.destination.routing_key': 'chatbot_queue',
         'chatbot.message.pattern': 'appointment-created',
         'chatbot.outbox.message.id': 1,
         'chatbot.outbox.attempt': 1,
       });
+      // A record, which Nest's client takes apart: the payload goes in the
+      // body as before, the options in the AMQP properties.
+      expect(recordOf(client)).toBeInstanceOf(RmqRecord);
+      expect(recordOf(client).data).toEqual(message(1).payload);
       // The consumer continues from this span.
       expect(headersOf(client)).toEqual({
         traceparent: `00-${saved.traceId}-${span.spanContext().spanId}-01`,
       });
+    });
+
+    it('names the error a connection failure wraps', async () => {
+      // amqp-connection-manager rejects with a plain object around the error
+      const failing = buildClient(
+        jest.fn().mockReturnValue(
+          throwError(() => ({
+            err: Object.assign(new Error('connect ECONNREFUSED'), {
+              code: 'ECONNREFUSED',
+            }),
+            url: 'amqp://rabbitmq',
+          })),
+        ),
+      );
+      const { relay } = buildRelay(buildOutbox([[traced(1)]]), [failing]);
+
+      await relay.runPass();
+
+      const [span] = exporter.getFinishedSpans();
+      expect(span.attributes['error.type']).toBe('Error ECONNREFUSED');
     });
 
     it('starts a trace for a message saved outside one', async () => {
@@ -517,6 +545,7 @@ describe('OutboxRelay', () => {
         code: SpanStatusCode.ERROR,
         message: 'Error',
       });
+      expect(span.attributes['error.type']).toBe('Error');
       expect(
         JSON.stringify([span.attributes, span.events, span.status]),
       ).not.toContain('5511999990000');

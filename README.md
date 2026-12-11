@@ -138,9 +138,10 @@ sequenceDiagram
 - Distributed tracing with OpenTelemetry across the Nest services. A webhook and everything
   it causes is one trace in the Aspire dashboard: the request, the relay's publish, each
   consumer's processing in the next service, down to every SQL statement (Prisma, through its
-  pg adapter) and HTTP call (LLM, Twilio, HubSpot). The W3C trace context is saved with each
-  outbox row, in the same transaction, and the relay sends it in the message's AMQP headers,
-  where the consumer picks it up. A retried or replayed message continues its original trace.
+  pg adapter) and HTTP call (LLM, Twilio, HubSpot). The W3C trace context (never baggage) is
+  saved with each outbox row, in the same transaction. The relay publishes in a span that
+  continues it and puts that span's context in the AMQP headers, where the consumer picks it
+  up. A retried or replayed message continues its original trace.
 - NestJS 12 is an ES module, which require hooks cannot patch, so express is instrumented
   through Node 26's in-thread loader hooks (`module.registerHooks`), limited to that one module.
   Spans hold no message payload, SQL parameter value or query string, since those can carry
@@ -203,8 +204,9 @@ cp .env.example .env              # fill in GOOGLE_API_KEY and Twilio; HubSpot i
 docker network create chatbot_net # first time only
 docker compose up --build -d -V   # -V: fresh dependencies and Prisma client from the new image
 
-# Create the tables, then add a sample appointment for your own WhatsApp number
-# (area code and number, without +55). The seed prints the appointment id.
+# Create the tables (and again after pulling a schema change), then add a sample
+# appointment for your own WhatsApp number (area code and number, without +55).
+# The seed prints the appointment id.
 docker compose run --rm chatbot-core npx prisma db push
 docker compose run --rm -e SEED_PATIENT_PHONE=11999999999 chatbot-core npx prisma db seed
 

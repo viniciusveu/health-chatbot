@@ -40,7 +40,7 @@ export class MessageTracingInterceptor implements NestInterceptor {
       ?.eventId;
     const parent = contextFromHeaders(message?.properties?.headers);
 
-    const span = tracer.startSpan(
+    const span = tracer().startSpan(
       `process ${queue}`,
       {
         kind: SpanKind.CONSUMER,

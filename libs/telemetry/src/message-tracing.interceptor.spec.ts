@@ -85,7 +85,9 @@ describe('MessageTracingInterceptor', () => {
     expect(span.attributes).toEqual({
       'messaging.system': 'rabbitmq',
       'messaging.operation.type': 'process',
+      'messaging.operation.name': 'process',
       'messaging.destination.name': 'chatbot_queue',
+      'messaging.rabbitmq.destination.routing_key': 'chatbot_queue',
       'chatbot.message.pattern': 'message-received',
       'chatbot.event.id': 7,
     });
@@ -129,7 +131,7 @@ describe('MessageTracingInterceptor', () => {
     const [span] = exporter.getFinishedSpans();
     expect(span.status.code).toBe(SpanStatusCode.ERROR);
     expect(span.status.message).not.toContain('5511999990000');
-    expect(span.attributes['error.type']).toBe('Error');
+    expect(span.attributes['error.type']).toBe('Error P2002');
     expect(span.events).toEqual([]);
   });
 
