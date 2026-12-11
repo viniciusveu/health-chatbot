@@ -135,13 +135,16 @@ sequenceDiagram
 - Queues are durable and messages persistent, so queued messages survive a broker restart.
 
 **Observability**
-- OpenTelemetry in the Nest services: each webhook, API call and RabbitMQ message is a trace
-  down to its SQL statements (Prisma, through its pg adapter) and the HTTP calls it makes (LLM,
-  Twilio, HubSpot), exported over OTLP to the Aspire dashboard. NestJS 12 is an ES module,
-  which require hooks cannot patch, so express is instrumented through Node 26's in-thread
-  loader hooks (`module.registerHooks`), limited to that one module. Spans hold no message
-  payload, SQL parameter value or query string, since those can carry patients' data, and the
-  outbox relay's polling stays out of the traces.
+- Distributed tracing with OpenTelemetry across the Nest services. A webhook and everything
+  it causes is one trace in the Aspire dashboard: the request, the relay's publish, each
+  consumer's processing in the next service, down to every SQL statement (Prisma, through its
+  pg adapter) and HTTP call (LLM, Twilio, HubSpot). The W3C trace context is saved with each
+  outbox row, in the same transaction, and the relay sends it in the message's AMQP headers,
+  where the consumer picks it up. A retried or replayed message continues its original trace.
+- NestJS 12 is an ES module, which require hooks cannot patch, so express is instrumented
+  through Node 26's in-thread loader hooks (`module.registerHooks`), limited to that one module.
+  Spans hold no message payload, SQL parameter value or query string, since those can carry
+  patients' data, and the outbox relay's polling stays out of the traces.
 
 **Security**
 - Twilio (`X-Twilio-Signature`) and HubSpot webhooks are rejected unless correctly signed.
@@ -278,9 +281,8 @@ docs/               integration guides
   queues keep a 120 s TTL, and RabbitMQ keeps a message's expiry when it delivers it again, so
   a consumer that dies after a handler ran for over two minutes leaves an expired message. A
   longer TTL needs the queues recreated.
-- **Traces stop at RabbitMQ.** The request that saves a message and the consumer that handles it
-  are two separate traces: linking them needs the trace context to travel with the message,
-  through the outbox and the queue. The Python assistant exports no telemetry yet.
+- **The Python assistant is not traced yet.** A question it answers ends the trace of the
+  message that asked it, and its reply starts a new one in message-worker.
 - **Conversation state** is derived from the last outbound message. A dedicated conversation
   table would make multi-step flows explicit.
 - **Data protection.** Messages and assistant questions can contain health data (sensitive under

@@ -1,3 +1,5 @@
+import type { TraceHeaders } from '@app/telemetry/propagation';
+
 /** A message to publish once the transaction that wrote it commits. */
 export interface OutboxMessageInput {
   /** RabbitMQ queue (QueuesEnum) */
@@ -18,6 +20,8 @@ export interface PendingOutboxMessage extends OutboxMessageInput {
   id: number;
   /** Failed attempts so far */
   attempts: number;
+  /** The trace of the code that saved it (see saveOutbox), if any */
+  traceContext: TraceHeaders | null;
   /**
    * Identifies the claim. Rescheduling or releasing the message only works
    * while it is still this claim, so a relay whose lease ran out cannot

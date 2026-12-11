@@ -1,5 +1,15 @@
-import { OutboxRepositoryPrisma } from './outbox.repository.prisma';
+import {
+  ROOT_CONTEXT,
+  TraceFlags,
+  context,
+  propagation,
+  trace,
+} from '@opentelemetry/api';
+import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks';
+import { W3CTraceContextPropagator } from '@opentelemetry/core';
+import { OutboxRepositoryPrisma, saveOutbox } from './outbox.repository.prisma';
 import { PrismaService } from '@app/database/prisma.service';
+import type { Prisma } from '../../generated/prisma/client';
 
 /**
  * These check the statements each method sends. The statements themselves
@@ -44,6 +54,7 @@ describe('OutboxRepositoryPrisma', () => {
       'WHERE published_at IS NULL AND available_at <= now()',
     );
     expect(sql).toContain('ORDER BY id LIMIT ? FOR UPDATE SKIP LOCKED');
+    expect(sql).toContain('trace_context AS "traceContext"');
     expect(valuesOf(prisma.$queryRaw)).toEqual([120, token, 20]);
   });
 
@@ -131,5 +142,56 @@ describe('OutboxRepositoryPrisma', () => {
       'WHERE published_at < now() - make_interval(secs => ?)',
     );
     expect(valuesOf(prisma.$executeRaw)).toEqual([604_800]);
+  });
+});
+
+describe('saveOutbox', () => {
+  const buildTx = () => ({
+    outboxMessage: { createMany: jest.fn().mockResolvedValue({ count: 2 }) },
+  });
+  const messages = [
+    { queue: 'chatbot_queue', pattern: 'appointment-created', payload: {} },
+    { queue: 'integrations_queue', pattern: 'feedback-received', payload: {} },
+  ];
+
+  beforeAll(() => {
+    context.setGlobalContextManager(new AsyncLocalStorageContextManager());
+    propagation.setGlobalPropagator(new W3CTraceContextPropagator());
+  });
+  afterAll(() => {
+    propagation.disable();
+    context.disable();
+  });
+
+  it('saves the current trace with each message, for its consumer to continue', async () => {
+    const tx = buildTx();
+    const request = trace.setSpanContext(ROOT_CONTEXT, {
+      traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+      spanId: '00f067aa0ba902b7',
+      traceFlags: TraceFlags.SAMPLED,
+    });
+
+    await context.with(request, () =>
+      saveOutbox(tx as unknown as Prisma.TransactionClient, messages),
+    );
+
+    const traceContext = {
+      traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+    };
+    expect(tx.outboxMessage.createMany).toHaveBeenCalledWith({
+      data: messages.map((message) => ({ ...message, traceContext })),
+    });
+  });
+
+  it('saves no trace context outside a trace', async () => {
+    const tx = buildTx();
+
+    await saveOutbox(tx as unknown as Prisma.TransactionClient, messages);
+
+    const [{ data }] = tx.outboxMessage.createMany.mock.calls[0];
+    expect(data.map((row: object) => 'traceContext' in row)).toEqual([
+      false,
+      false,
+    ]);
   });
 });

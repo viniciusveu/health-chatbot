@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { traceHeadersOf } from '@app/telemetry/propagation';
 import { PrismaService } from '@app/database/prisma.service';
 import type {
   ClaimedMessage,
@@ -10,7 +11,8 @@ import type { Prisma } from '../../generated/prisma/client';
 
 /**
  * Writes outbox messages inside the caller's transaction, so they commit or
- * roll back with the row that produced them.
+ * roll back with the row that produced them. Each keeps the current trace
+ * (the request or the message being handled), for the relay to pass on.
  */
 export async function saveOutbox(
   tx: Prisma.TransactionClient,
@@ -19,11 +21,13 @@ export async function saveOutbox(
   if (messages.length === 0) {
     return;
   }
+  const traceContext = traceHeadersOf();
   await tx.outboxMessage.createMany({
     data: messages.map(({ queue, pattern, payload }) => ({
       queue,
       pattern,
       payload: payload as object,
+      ...(traceContext && { traceContext }),
     })),
   });
 }
@@ -49,7 +53,8 @@ export class OutboxRepositoryPrisma implements OutboxRepositoryInterface {
         LIMIT ${limit}
         FOR UPDATE SKIP LOCKED
       )
-      RETURNING id, queue, pattern, payload, attempts`;
+      RETURNING id, queue, pattern, payload, attempts,
+        trace_context AS "traceContext"`;
     return (
       claimed
         .map((message) => ({ ...message, leaseToken }))
