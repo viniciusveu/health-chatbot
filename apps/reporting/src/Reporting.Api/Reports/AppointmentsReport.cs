@@ -2,6 +2,7 @@ using System.ComponentModel;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
 using Reporting.Api.Data;
+using Reporting.Api.Telemetry;
 using static Reporting.Api.Reports.ReportEndpoints;
 
 namespace Reporting.Api.Reports;
@@ -27,6 +28,7 @@ internal static class AppointmentsReport
             return TypedResults.ValidationProblem(errors);
         }
 
+        ReportingTelemetry.TagPeriod(period);
         return TypedResults.Ok(await RunAsync(db, period, cancellationToken));
     }
 

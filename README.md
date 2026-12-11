@@ -168,6 +168,8 @@ sequenceDiagram
   explicit offset, so a clinic in São Paulo gets its own month, not UTC's.
 - A corrected rating counts once: the report averages each appointment's latest rating, with a
   `NOT EXISTS` anti-join written in LINQ.
+- OpenTelemetry traces each request down to its SQL commands, with metrics and logs, over OTLP
+  to the Aspire dashboard in `docker-compose.yml`.
 - The aggregation runs in PostgreSQL (`GROUP BY` and subqueries from LINQ). Errors are RFC 9457
   problem details. The tests run the real app (`WebApplicationFactory`) against PostgreSQL in
   Docker (Testcontainers), with the tables Prisma generates, so a schema change that breaks the
@@ -209,6 +211,8 @@ docker compose run --rm assistant-worker assistant-ingest   # embed the knowledg
   [docs/hubspot.md](docs/hubspot.md).
 - The reports are at `http://localhost:5100/reports/...`, described by
   `http://localhost:5100/openapi/v1.json`. See [apps/reporting](apps/reporting/README.md).
+- Traces, metrics and logs (OpenTelemetry) are in the Aspire dashboard at
+  `http://localhost:18888`. The reporting service sends them today; the other services are next.
 
 Dead letters (messages that failed, could not be handled or expired) wait in `<queue>.dlq`.
 List them, by pattern and event id only, and move them back to their queue once the cause is
@@ -261,6 +265,8 @@ docs/               integration guides
   queues keep a 120 s TTL, and RabbitMQ keeps a message's expiry when it delivers it again, so
   a consumer that dies after a handler ran for over two minutes leaves an expired message. A
   longer TTL needs the queues recreated.
+- **Observability covers the reporting service only.** The Nest and Python services do not
+  export OpenTelemetry yet, so a trace cannot follow a message through RabbitMQ.
 - **Conversation state** is derived from the last outbound message. A dedicated conversation
   table would make multi-step flows explicit.
 - **Data protection.** Messages and assistant questions can contain health data (sensitive under

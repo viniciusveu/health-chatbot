@@ -45,9 +45,12 @@ With the rest of the stack (see the root [README](../../README.md); the tables c
 `prisma db push`):
 
 ```bash
-docker compose up -d --build reporting
+docker compose up -d --build reporting aspire-dashboard
 curl http://localhost:5100/health
 ```
+
+Each request then shows up as a trace in the dashboard at <http://localhost:18888>, with its SQL
+as child spans.
 
 On its own, with the [.NET 10 SDK](https://dotnet.microsoft.com/download):
 
@@ -57,7 +60,8 @@ export ConnectionStrings__Reporting="Host=localhost;Port=5432;Database=health_ch
 ASPNETCORE_ENVIRONMENT=Development dotnet run --project src/Reporting.Api
 ```
 
-In Development, the log shows the SQL that EF Core sends for each report.
+In Development, the log shows the SQL that EF Core sends for each report. To send telemetry to the
+dashboard from a local run, add `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317`.
 
 ## Tests
 
@@ -210,6 +214,26 @@ and both are removed in `DisposeAsync`. The tests insert rows with
 plain SQL, the way Prisma writes them, not through the model they check. They run one at a time,
 and each one empties the tables first (`TRUNCATE`), which takes milliseconds, while a new
 container per test would take seconds.
+
+### Observability with OpenTelemetry
+
+The service exports traces, metrics and logs over OTLP, the vendor-neutral protocol, so the
+backend is a configuration choice. Locally it is the
+[Aspire dashboard](https://aspire.dev/dashboard/standalone/), a single container.
+
+- **Traces:** one span per request (ASP.NET Core) with one child span per SQL command (Npgsql).
+  The command text is in the span, never a value, since the queries are parameterized. The
+  request span also carries `reporting.period.days`, so a slow report over a year can be told
+  apart from a slow report over a day.
+- **Metrics:** `http.server.request.duration` by route and status code, the .NET runtime (GC,
+  thread pool) and Npgsql's connection pool.
+- **Logs:** the regular `ILogger` logs, with the trace id of the request they belong to.
+- **Not traced:** `/health`, which a probe calls every few seconds.
+
+The standard variables configure it: `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME`
+(default `reporting`). Without an endpoint nothing is exported, so a local run or a test never
+waits on a collector. A test keeps the spans in memory and checks that a report's SQL runs as a
+child of its request.
 
 ### Build hygiene
 
