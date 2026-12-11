@@ -37,7 +37,8 @@ jobs:
       - name: Check the reporting tests' schema matches schema.prisma
         run: |
           npm run reporting:schema
-          git diff --exit-code -- apps/reporting/tests/Reporting.Api.Tests/Infrastructure/prisma-schema.sql
+          git diff --exit-code -- apps/reporting/tests/Reporting.Api.Tests/Infrastructure/prisma-schema.sql ||
+            { echo "::error::prisma-schema.sql is stale: run npm run reporting:schema and commit it"; exit 1; }
 
       - name: Lint
         run: npm run lint:check

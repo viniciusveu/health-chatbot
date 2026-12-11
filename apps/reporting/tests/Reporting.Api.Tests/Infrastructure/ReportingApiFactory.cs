@@ -17,9 +17,10 @@ public sealed class ReportingApiFactory : WebApplicationFactory<Program>, IAsync
 {
     public static readonly DateTimeOffset Now = new(2026, 12, 10, 12, 0, 0, TimeSpan.Zero);
 
-    // The PostgreSQL major version of docker-compose.yml (pgvector/pgvector:pg17),
-    // in its smaller image: the reports need no pgvector.
-    private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder("postgres:17-alpine").Build();
+    // PostgreSQL 17 on Debian, like docker-compose.yml (pgvector/pgvector:pg17),
+    // without pgvector, which the reports do not use. Not the Alpine image:
+    // musl sorts text in byte order, glibc by letter, so ORDER BY could differ.
+    private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder("postgres:17").Build();
 
     private TestDatabase? _database;
 
@@ -45,13 +46,21 @@ public sealed class ReportingApiFactory : WebApplicationFactory<Program>, IAsync
 
     public override async ValueTask DisposeAsync()
     {
-        await base.DisposeAsync();
-        if (_database is not null)
+        try
         {
-            await _database.DisposeAsync();
+            await base.DisposeAsync();
         }
+        finally
+        {
+            // Even when the host fails to stop: without Ryuk (disabled on
+            // some CI setups) nothing else would remove the container.
+            if (_database is not null)
+            {
+                await _database.DisposeAsync();
+            }
 
-        await _postgres.DisposeAsync();
+            await _postgres.DisposeAsync();
+        }
     }
 }
 

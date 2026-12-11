@@ -62,7 +62,8 @@ In Development, the log shows the SQL that EF Core sends for each report.
 ## Tests
 
 The tests need Docker and nothing else: [Testcontainers](https://dotnet.testcontainers.org/)
-starts a PostgreSQL 17 container for the run and removes it afterwards.
+starts a PostgreSQL 17 container (Debian, like the compose image) for the run and removes it
+afterwards.
 
 ```bash
 cd apps/reporting
@@ -204,7 +205,8 @@ treats differently: time zones, `NULL` ordering, the `GROUP BY` translation. Tho
 the behaviours these tests pin.
 
 The factory is an xUnit collection fixture: one container and one application for the whole
-run, started in `InitializeAsync` and removed in `DisposeAsync`. The tests insert rows with
+run. The container starts in `InitializeAsync`, the application on the first `CreateClient()`,
+and both are removed in `DisposeAsync`. The tests insert rows with
 plain SQL, the way Prisma writes them, not through the model they check. They run one at a time,
 and each one empties the tables first (`TRUNCATE`), which takes milliseconds, while a new
 container per test would take seconds.
