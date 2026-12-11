@@ -15,9 +15,12 @@ import { HubSpotWebhookController } from './integrations/hubspot/hubspot-webhook
 import { HubSpotWebhookService } from './integrations/hubspot/hubspot-webhook.service';
 import { HubSpotFeedbackController } from './integrations/hubspot/hubspot-feedback.controller';
 import { HubSpotFeedbackSyncService } from './integrations/hubspot/hubspot-feedback-sync.service';
+import { TelemetryModule } from '@app/telemetry';
 
 @Module({
   imports: [
+    // Sends the last spans before the process exits.
+    TelemetryModule,
     AuthModule,
     LoggingModule,
     ConfigModule.forRoot({

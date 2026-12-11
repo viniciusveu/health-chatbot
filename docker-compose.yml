@@ -45,6 +45,8 @@ services:
       - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672
       - DB_TYPE=prisma
       - DATABASE_URL=postgresql://postgres:postgres@postgres:5432/health_chatbot
+      # OpenTelemetry over OTLP/HTTP, the Node SDK's default protocol
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://aspire-dashboard:18890
     networks:
       - chatbot_net
     volumes:
@@ -67,6 +69,8 @@ services:
       - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672
       - DB_TYPE=prisma
       - DATABASE_URL=postgresql://postgres:postgres@postgres:5432/health_chatbot
+      # OpenTelemetry over OTLP/HTTP, the Node SDK's default protocol
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://aspire-dashboard:18890
     networks:
       - chatbot_net
     volumes:
@@ -89,6 +93,8 @@ services:
       - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672
       - DB_TYPE=prisma
       - DATABASE_URL=postgresql://postgres:postgres@postgres:5432/health_chatbot
+      # OpenTelemetry over OTLP/HTTP, the Node SDK's default protocol
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://aspire-dashboard:18890
       - MESSAGE_WORKER_PORT=4000
     networks:
       - chatbot_net

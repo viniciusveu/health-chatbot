@@ -134,6 +134,14 @@ sequenceDiagram
   HubSpot's rate limits and two ratings for the same appointment land in order.
 - Queues are durable and messages persistent, so queued messages survive a broker restart.
 
+**Observability**
+- OpenTelemetry in the Nest services: each webhook or API call is a trace down to its SQL
+  statements (Prisma, through its pg adapter) and the HTTP calls it makes, exported over OTLP to
+  the Aspire dashboard. NestJS 12 is an ES module, which require hooks cannot patch, so express
+  is instrumented through Node 26's in-thread loader hooks (`module.registerHooks`), limited
+  to that one module. Query parameters are never recorded, since they carry patients' data, and
+  the outbox relay's polling stays out of the traces.
+
 **Security**
 - Twilio (`X-Twilio-Signature`) and HubSpot webhooks are rejected unless correctly signed.
 - Systems that call the REST API exchange client credentials for a JWT. The secret comparison
@@ -211,8 +219,11 @@ docker compose run --rm assistant-worker assistant-ingest   # embed the knowledg
   [docs/hubspot.md](docs/hubspot.md).
 - The reports are at `http://localhost:5100/reports/...`, described by
   `http://localhost:5100/openapi/v1.json`. See [apps/reporting](apps/reporting/README.md).
-- Traces, metrics and logs (OpenTelemetry) are in the Aspire dashboard at
-  `http://localhost:18888`. The reporting service sends them today; the other services are next.
+- Traces and metrics (OpenTelemetry) are in the Aspire dashboard at `http://localhost:18888`,
+  from the Nest services and the reporting service (which sends its logs too). A service run
+  outside Docker sends them when `OTEL_EXPORTER_OTLP_ENDPOINT` is set in its environment:
+  `http://localhost:4318` for a Nest service (OTLP over HTTP), `http://localhost:4317` for
+  reporting (gRPC).
 
 Dead letters (messages that failed, could not be handled or expired) wait in `<queue>.dlq`.
 List them, by pattern and event id only, and move them back to their queue once the cause is
@@ -254,6 +265,7 @@ libs/
   outbox/           relay that publishes the transactional outbox to RabbitMQ
   rabbitmq/         manual acks, retry and dead-letter queues for the Nest consumers
   shared/           DTOs, enums and helpers shared across services
+  telemetry/        OpenTelemetry for the Nest services
 knowledge-base/     clinic documents the assistant answers from, plus the evaluation set
 docs/               integration guides
 ```
@@ -265,8 +277,9 @@ docs/               integration guides
   queues keep a 120 s TTL, and RabbitMQ keeps a message's expiry when it delivers it again, so
   a consumer that dies after a handler ran for over two minutes leaves an expired message. A
   longer TTL needs the queues recreated.
-- **Observability covers the reporting service only.** The Nest and Python services do not
-  export OpenTelemetry yet, so a trace cannot follow a message through RabbitMQ.
+- **Traces stop at RabbitMQ.** A trace covers the request that saves a message, but not what a
+  consumer does with it: that needs the trace context to travel with the message, through the
+  outbox and the queue. The Python assistant exports no telemetry yet.
 - **Conversation state** is derived from the last outbound message. A dedicated conversation
   table would make multi-step flows explicit.
 - **Data protection.** Messages and assistant questions can contain health data (sensitive under

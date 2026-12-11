@@ -6,6 +6,7 @@ import {
   OnModuleDestroy,
 } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
+import { ROOT_CONTEXT, context } from '@opentelemetry/api';
 import { lastValueFrom, timeout } from 'rxjs';
 import type {
   OutboxRepositoryInterface,
@@ -209,7 +210,10 @@ export class OutboxRelay implements OnApplicationBootstrap, OnModuleDestroy {
 
   private schedule(delayMs: number): void {
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => {
+    // In no trace: a timer runs in the context it was set in, and each pass
+    // sets the next one. A pass nudged by a request would otherwise run in
+    // that request's trace, and so would every pass after it, forever.
+    const pass = context.bind(ROOT_CONTEXT, () => {
       this.pass = this.runPass().finally(() => {
         this.pass = undefined;
         if (this.running) {
@@ -217,7 +221,8 @@ export class OutboxRelay implements OnApplicationBootstrap, OnModuleDestroy {
           this.nudged = false;
         }
       });
-    }, delayMs);
+    });
+    this.timer = setTimeout(pass, delayMs);
   }
 
   private async publish(message: PendingOutboxMessage): Promise<void> {

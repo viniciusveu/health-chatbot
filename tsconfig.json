@@ -66,6 +66,12 @@
       ],
       "@app/shared/*": [
         "./libs/shared/src/*"
+      ],
+      "@app/telemetry": [
+        "./libs/telemetry/src"
+      ],
+      "@app/telemetry/*": [
+        "./libs/telemetry/src/*"
       ]
     },
     "strict": false

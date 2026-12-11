@@ -16,6 +16,7 @@ import { RedactedExceptionFilter } from '@app/logging/redacted-exception.filter'
 import { LoggingModule } from '@app/logging';
 import { GetAppointmentFeedbackUseCase } from './application/use-cases/get-appointment-feedback.use-case';
 import { FeedbackRepository } from './infrastructure/repositories/feedback.repository';
+import { TelemetryModule } from '@app/telemetry';
 
 const USE_CASES = [
   AppointmentCreatedUseCase,
@@ -27,6 +28,8 @@ const USE_CASES = [
 
 @Module({
   imports: [
+    // Sends the last spans before the process exits.
+    TelemetryModule,
     ConfigModule.forRoot({
       isGlobal: true,
       envFilePath: ['.env', 'apps/chatbot-core/.env'],
