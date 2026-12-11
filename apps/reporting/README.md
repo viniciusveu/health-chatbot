@@ -61,20 +61,24 @@ In Development, the log shows the SQL that EF Core sends for each report.
 
 ## Tests
 
-The integration tests need an empty PostgreSQL database with the Prisma schema. From the
-repository root:
+The tests need Docker and nothing else: [Testcontainers](https://dotnet.testcontainers.org/)
+starts a PostgreSQL 17 container for the run and removes it afterwards.
 
 ```bash
-createdb -h localhost -U postgres reporting_test
-DATABASE_URL=postgresql://postgres:postgres@localhost:5432/reporting_test npx prisma db push
-
 cd apps/reporting
-export REPORTING_TEST_DATABASE="Host=localhost;Port=5432;Database=reporting_test;Username=postgres;Password=postgres"
 dotnet test
 ```
 
-The tests empty the tables before each test, so they refuse a database whose name does not end
-in `_test`. CI does the same in its own job, with a PostgreSQL service container.
+The container gets the tables Prisma would create, from
+[`prisma-schema.sql`](tests/Reporting.Api.Tests/Infrastructure/prisma-schema.sql). That file is
+generated from `schema.prisma`, so regenerate it after a schema change (from the repository root):
+
+```bash
+npm run reporting:schema    # prisma migrate diff --from-empty --to-schema ... --script
+```
+
+CI regenerates it too and fails when the committed file differs, so a stale copy cannot hide a
+schema change from these tests.
 
 ## Design choices
 
@@ -91,9 +95,9 @@ column after its field or `@map` (`date_time`), and the C# side keeps its own na
 table, and has to be run again after each schema change. A hand-written mapping of a few columns
 is shorter and says exactly what the service depends on.
 
-The tests run against the schema `prisma db push` creates, the same way production gets it. A
-column renamed in `schema.prisma` and not here fails CI (`The_model_matches_the_Prisma_schema`),
-not a manager's report.
+The tests run against the DDL Prisma generates from `schema.prisma`, the same tables `prisma db
+push` creates on an empty database. A column renamed in `schema.prisma` and not here fails CI
+(`The_model_matches_the_Prisma_schema`), not a manager's report.
 
 ### Only the columns the reports need
 
@@ -194,13 +198,16 @@ replace it with `FakeTimeProvider`, so they pass on any day.
 ### Tests against the real database
 
 `WebApplicationFactory` runs the real application in memory: the same `Program`, routing, JSON
-and EF Core queries, over HTTP without a socket. The database is real PostgreSQL. The EF Core
-in-memory provider, or SQLite, would accept SQL that PostgreSQL treats differently: time zones,
-`NULL` ordering, the `GROUP BY` translation. Those are exactly the behaviours these tests pin.
+and EF Core queries, over HTTP without a socket. The database is real PostgreSQL, started by
+Testcontainers. The EF Core in-memory provider, or SQLite, would accept SQL that PostgreSQL
+treats differently: time zones, `NULL` ordering, the `GROUP BY` translation. Those are exactly
+the behaviours these tests pin.
 
-The tests insert rows with plain SQL, the way Prisma writes them, not through the model they
-check. They share one application and run one at a time, since each one empties the tables
-first.
+The factory is an xUnit collection fixture: one container and one application for the whole
+run, started in `InitializeAsync` and removed in `DisposeAsync`. The tests insert rows with
+plain SQL, the way Prisma writes them, not through the model they check. They run one at a time,
+and each one empties the tables first (`TRUNCATE`), which takes milliseconds, while a new
+container per test would take seconds.
 
 ### Build hygiene
 
@@ -224,5 +231,3 @@ first.
   `@@index([date_time])` to `schema.prisma` (Prisma owns the schema), or point the service at a
   read replica.
 - **Ratings are dated by their appointment.** `Feedback` has no timestamp of its own.
-- **The tests need a database prepared by hand** outside CI. Testcontainers would start one per
-  test run.
