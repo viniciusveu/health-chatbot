@@ -3,43 +3,26 @@ using Npgsql;
 namespace Reporting.Api.Tests.Infrastructure;
 
 /// <summary>
-/// The database of the integration tests: an empty PostgreSQL database whose
-/// schema <c>npx prisma db push</c> created, the same way the Node services
-/// get theirs. Every test starts from empty tables (<see cref="ResetAsync"/>).
+/// The tests' PostgreSQL, in a throwaway container: the schema is the one
+/// Prisma creates (prisma-schema.sql), and every test starts from empty
+/// tables (<see cref="ResetAsync"/>).
 /// </summary>
-internal static class TestDatabase
+internal sealed class TestDatabase(string connectionString) : IAsyncDisposable
 {
-    public const string Variable = "REPORTING_TEST_DATABASE";
+    private readonly NpgsqlDataSource _source = NpgsqlDataSource.Create(connectionString);
 
-    private static readonly Lazy<NpgsqlDataSource> Source = new(() => NpgsqlDataSource.Create(ConnectionString));
-
-    public static string ConnectionString => ReadConnectionString();
-
-    private static string ReadConnectionString()
+    public async Task CreateSchemaAsync()
     {
-        var value = Environment.GetEnvironmentVariable(Variable);
-        if (string.IsNullOrWhiteSpace(value))
-        {
-            throw new InvalidOperationException(
-                $"Set {Variable} to the connection string of a test database that has the Prisma " +
-                "schema (see apps/reporting/README.md, Tests).");
-        }
-
-        // Every test empties the tables: refuse anything but a test database.
-        var database = new NpgsqlConnectionStringBuilder(value).Database;
-        if (database is null || !database.EndsWith("_test", StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException(
-                $"{Variable} points to the database \"{database}\". The tests empty its tables, so " +
-                "they only run on a database whose name ends in _test.");
-        }
-
-        return value;
+        await using var script = typeof(TestDatabase).Assembly.GetManifestResourceStream("prisma-schema.sql")
+            ?? throw new InvalidOperationException("prisma-schema.sql is not embedded in the test assembly.");
+        using var reader = new StreamReader(script);
+        await using var command = _source.CreateCommand(await reader.ReadToEndAsync());
+        await command.ExecuteNonQueryAsync();
     }
 
-    public static async Task ResetAsync()
+    public async Task ResetAsync()
     {
-        await using var command = Source.Value.CreateCommand(
+        await using var command = _source.CreateCommand(
             """
             TRUNCATE "Feedback", "MessageLog", "Appointment_Details", "Appointment", "Schedule",
                      "Physician_Specialty", "Physician", "Patient", "Ambulance"
@@ -52,9 +35,9 @@ internal static class TestDatabase
     /// Inserts with plain SQL rather than through the reporting model, which
     /// is what the tests check (and is read-only anyway).
     /// </summary>
-    public static async Task<int> InsertAsync(string sql, params object[] values)
+    public async Task<int> InsertAsync(string sql, params object[] values)
     {
-        await using var command = Source.Value.CreateCommand(sql);
+        await using var command = _source.CreateCommand(sql);
         foreach (var value in values)
         {
             command.Parameters.Add(new NpgsqlParameter { Value = value });
@@ -62,4 +45,6 @@ internal static class TestDatabase
 
         return (int)(await command.ExecuteScalarAsync())!;
     }
+
+    public ValueTask DisposeAsync() => _source.DisposeAsync();
 }

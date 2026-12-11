@@ -34,6 +34,12 @@ jobs:
       - name: Generate Prisma client
         run: npx prisma generate
 
+      - name: Check the reporting tests' schema matches schema.prisma
+        run: |
+          npm run reporting:schema
+          git diff --exit-code -- apps/reporting/tests/Reporting.Api.Tests/Infrastructure/prisma-schema.sql ||
+            { echo "::error::prisma-schema.sql is stale: run npm run reporting:schema and commit it"; exit 1; }
+
       - name: Lint
         run: npm run lint:check
 
@@ -119,44 +125,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
-    services:
-      postgres:
-        image: pgvector/pgvector:pg17
-        env:
-          POSTGRES_PASSWORD: postgres
-          # The tests empty the tables, so they refuse a name without _test.
-          POSTGRES_DB: reporting_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-
     env:
-      # The schema comes from Prisma, as in production: `prisma db push`
-      # below, then the .NET tests against it.
-      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/reporting_test
-      REPORTING_TEST_DATABASE: Host=localhost;Port=5432;Database=reporting_test;Username=postgres;Password=postgres
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       DOTNET_NOLOGO: '1'
 
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-
-      - name: Install the Prisma CLI
-        run: npm ci
-
-      - name: Create the schema with Prisma
-        run: npx prisma db push
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
@@ -177,7 +152,7 @@ jobs:
         working-directory: apps/reporting
         run: dotnet build --configuration Release --no-restore
 
-      - name: Tests (against PostgreSQL)
+      - name: Tests (PostgreSQL in Docker, through Testcontainers)
         working-directory: apps/reporting
         run: dotnet test --configuration Release --no-build
 

@@ -9,6 +9,7 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+    <PackageReference Include="Testcontainers.PostgreSql" />
     <PackageReference Include="xunit.v3" />
   </ItemGroup>
 
@@ -18,6 +19,12 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The tables Prisma creates, generated from schema.prisma by
+         `npm run reporting:schema` (CI fails when it is out of date). -->
+    <EmbeddedResource Include="Infrastructure/prisma-schema.sql" LogicalName="prisma-schema.sql" />
   </ItemGroup>
 
 </Project>

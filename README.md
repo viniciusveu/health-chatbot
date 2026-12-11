@@ -169,14 +169,15 @@ sequenceDiagram
 - A corrected rating counts once: the report averages each appointment's latest rating, with a
   `NOT EXISTS` anti-join written in LINQ.
 - The aggregation runs in PostgreSQL (`GROUP BY` and subqueries from LINQ). Errors are RFC 9457
-  problem details. The tests run the real app (`WebApplicationFactory`) against the schema
-  `prisma db push` creates, so a schema change that breaks the mapping fails CI.
+  problem details. The tests run the real app (`WebApplicationFactory`) against PostgreSQL in
+  Docker (Testcontainers), with the tables Prisma generates, so a schema change that breaks the
+  mapping fails CI.
 
 **Quality**
 - GitHub Actions runs lint, Jest with coverage, and builds for every Nest app. It also runs
   ruff and pytest against real PostgreSQL + pgvector and RabbitMQ service containers, and
   builds the assistant's Docker image. The .NET job checks the format, builds with warnings
-  as errors, tests against PostgreSQL and builds the reporting image.
+  as errors, tests against PostgreSQL through Testcontainers and builds the reporting image.
 
 ## Running locally
 
@@ -225,7 +226,7 @@ npm ci && npx prisma generate
 npm run lint:check && npm run typecheck && npm run test:ci
 
 (cd apps/assistant && uv sync && uv run pytest)  # see apps/assistant/README.md for integration tests
-(cd apps/reporting && dotnet test)               # needs a test database: see apps/reporting/README.md
+(cd apps/reporting && dotnet test)               # needs Docker (Testcontainers)
 ```
 
 NestJS 12 ships as ESM, and Jest loads it only with `--experimental-vm-modules`. The npm scripts
