@@ -1,4 +1,11 @@
-import { Body, Controller, Logger, Post, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Logger,
+  Post,
+  UseGuards,
+  UseInterceptors,
+} from '@nestjs/common';
 import { MessageWorkerService } from './message-worker.service';
 import { Ctx, EventPattern, Payload, RmqContext } from '@nestjs/microservices';
 import { InternalContextOptions, QueuesEnum } from '@app/shared/enums';
@@ -6,7 +13,10 @@ import { MessageDataDto, type ReceivedMessageDto } from '@app/shared/dtos';
 import { LoggingService } from '@app/logging';
 import { ack, deadLetter, retryLater } from '@app/rabbitmq';
 import { TwilioSignatureGuard } from './guards/twilio-signature.guard';
+import { MessageTracingInterceptor } from '@app/telemetry';
 
+// A span for each RabbitMQ message it handles
+@UseInterceptors(MessageTracingInterceptor)
 @Controller('messages')
 export class MessageWorkerController {
   private readonly logger = new Logger(MessageWorkerController.name);

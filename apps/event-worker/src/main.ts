@@ -1,3 +1,5 @@
+// First: starts tracing before the modules it traces load.
+import './instrumentation';
 import { NestFactory } from '@nestjs/core';
 import { EventWorkerModule } from './event-worker.module';
 import { ValidationPipe } from '@nestjs/common';

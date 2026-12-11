@@ -1,5 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
+import { ROOT_CONTEXT, TraceFlags, context, trace } from '@opentelemetry/api';
+import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks';
 import { NEVER, Subject, of, throwError } from 'rxjs';
 import type {
   OutboxRepositoryInterface,
@@ -373,6 +375,38 @@ describe('OutboxRelay', () => {
       await relay.onModuleDestroy();
     });
 
+    it('runs its passes outside the trace of the request that nudged it', async () => {
+      // Real timers: a fake timer runs its callback in the test's context,
+      // not in the one it was set in, which is what this is about.
+      context.setGlobalContextManager(new AsyncLocalStorageContextManager());
+      let relay: OutboxRelay | undefined;
+      try {
+        const outbox = buildOutbox([]);
+        const traces: (string | undefined)[] = [];
+        outbox.claimDue.mockImplementation(async () => {
+          traces.push(trace.getSpanContext(context.active())?.traceId);
+          return [];
+        });
+        relay = buildRelay(outbox, []).relay;
+        relay.onApplicationBootstrap();
+        await until(() => outbox.claimDue.mock.calls.length === 1);
+
+        const request = trace.setSpanContext(ROOT_CONTEXT, {
+          traceId: '0af7651916cd43dd8448eb211c80319c',
+          spanId: 'b7ad6b7169203331',
+          traceFlags: TraceFlags.SAMPLED,
+        });
+        context.with(request, () => relay.nudge());
+        // The nudged pass, and the poll it schedules
+        await until(() => outbox.claimDue.mock.calls.length === 3);
+
+        expect(traces).toEqual([undefined, undefined, undefined]);
+      } finally {
+        await relay?.onModuleDestroy();
+        context.disable();
+      }
+    });
+
     it('ignores a nudge before startup', async () => {
       jest.useFakeTimers();
       const outbox = buildOutbox([]);
@@ -385,3 +419,13 @@ describe('OutboxRelay', () => {
     });
   });
 });
+
+/** Waits for `condition`, checking every 10 ms, for up to 2 s. */
+async function until(condition: () => boolean): Promise<void> {
+  for (let waited = 0; !condition(); waited += 10) {
+    if (waited >= 2_000) {
+      throw new Error('Timed out waiting for the relay');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}

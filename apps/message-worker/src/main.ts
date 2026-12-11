@@ -1,3 +1,5 @@
+// First: starts tracing before the modules it traces load.
+import './instrumentation';
 import { NestFactory } from '@nestjs/core';
 import { MessageWorkerModule } from './message-worker.module';
 import { MicroserviceOptions, Transport } from '@nestjs/microservices';
