@@ -116,10 +116,20 @@ def log_usage(raw: AIMessage | None) -> None:
     logger.info(
         "tokens: %d in (%d from cache, %d written to cache), %d out",
         usage.get("input_tokens", 0),
-        details.get("cache_read", 0),
-        details.get("cache_creation", 0),
+        details.get("cache_read") or 0,
+        cache_writes(details),
         usage.get("output_tokens", 0),
     )
+
+
+CACHE_WRITE_KEYS = ("cache_creation", "ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")
+
+
+def cache_writes(details: dict) -> int:
+    """Tokens written to the cache. When the API breaks writes down by cache
+    lifetime, langchain-anthropic moves them from `cache_creation` (set to 0)
+    to one key per lifetime, so all three are added."""
+    return sum(details.get(key) or 0 for key in CACHE_WRITE_KEYS)
 
 
 def make_answer_generator(settings: Settings) -> LangChainAnswerGenerator:

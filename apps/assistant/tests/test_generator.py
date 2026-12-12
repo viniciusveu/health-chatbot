@@ -9,6 +9,7 @@ from assistant.agent.generator import (
     GeneratedAnswer,
     LangChainAnswerGenerator,
     build_messages,
+    cache_writes,
     format_sections,
 )
 from assistant.knowledge.store import SearchResult
@@ -107,3 +108,31 @@ def test_generate_raises_when_the_model_returns_no_answer():
 
     with pytest.raises(ValueError, match="no structured answer"):
         LangChainAnswerGenerator(model).generate("aceitam pix?", SECTIONS)
+
+
+def test_cache_writes_broken_down_by_lifetime_are_counted():
+    # What langchain-anthropic reports when the API breaks writes down by lifetime.
+    details = {"cache_read": 0, "cache_creation": 0, "ephemeral_5m_input_tokens": 2900}
+
+    assert cache_writes(details) == 2900
+    assert cache_writes({"cache_creation": 1200, "ephemeral_1h_input_tokens": None}) == 1200
+
+
+def test_the_real_adapter_reports_the_breakdown_the_log_reads():
+    # Converts an Anthropic usage block with LangChain's own function.
+    from anthropic.types import CacheCreation, Usage
+    from langchain_anthropic.chat_models import _create_usage_metadata
+
+    usage = _create_usage_metadata(
+        Usage(
+            input_tokens=40,
+            output_tokens=25,
+            cache_read_input_tokens=0,
+            cache_creation_input_tokens=2900,
+            cache_creation=CacheCreation(
+                ephemeral_5m_input_tokens=2900, ephemeral_1h_input_tokens=0
+            ),
+        )
+    )
+
+    assert cache_writes(usage["input_token_details"]) == 2900
