@@ -129,6 +129,17 @@ CREATE TABLE "Appointment_Details" (
 );
 
 -- CreateTable
+CREATE TABLE "MessageDelivery" (
+    "sid" TEXT NOT NULL,
+    "status" TEXT NOT NULL,
+    "rank" INTEGER NOT NULL,
+    "error_code" TEXT,
+    "updated_at" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "MessageDelivery_pkey" PRIMARY KEY ("sid")
+);
+
+-- CreateTable
 CREATE TABLE "OutboxMessage" (
     "id" SERIAL NOT NULL,
     "queue" TEXT NOT NULL,
