@@ -1,4 +1,5 @@
 import { IsInt, IsString } from 'class-validator';
+import { whatsAppNumberOf } from '../helpers/whatsapp-number.helper';
 
 export class MessageDataDto {
   @IsInt()
@@ -13,6 +14,6 @@ export class MessageDataDto {
   constructor(message: string, contact: string, eventId: number) {
     this.eventId = eventId;
     this.message = message;
-    this.contact = '+55' + contact;
+    this.contact = whatsAppNumberOf(contact);
   }
 }

@@ -17,6 +17,7 @@ describe('EventWorkerService', () => {
     eventReceived: jest.fn(),
     findByIdempotencyKey: jest.fn(),
   };
+  const appointments = { getAppointmentById: jest.fn() };
 
   /** The outbox messages emitEvent saved with the event that got `id`. */
   const outboxFor = (id: number) => {
@@ -34,12 +35,17 @@ describe('EventWorkerService', () => {
     jest.clearAllMocks();
     loggingService.eventReceived.mockResolvedValue(1);
     loggingService.findByIdempotencyKey.mockResolvedValue(null);
+    appointments.getAppointmentById.mockResolvedValue({
+      id: 456,
+      Patient: { phone: '11999999999' },
+    });
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         EventWorkerService,
         { provide: OutboxRelay, useValue: outboxRelay },
         { provide: LoggingService, useValue: loggingService },
+        { provide: 'AppointmentRepository', useValue: appointments },
       ],
     }).compile();
 
@@ -59,6 +65,7 @@ describe('EventWorkerService', () => {
           appointmentId: 456,
           contextType: data.event,
           idempotencyKey: undefined,
+          patientPhone: '+5511999999999',
         },
         expect.any(Function),
       );
@@ -71,6 +78,29 @@ describe('EventWorkerService', () => {
       ]);
       expect(outboxRelay.nudge).toHaveBeenCalledTimes(1);
       expect(result).toEqual({ eventId: 1, duplicate: false });
+    });
+
+    it('saves the event without a patient when the appointment is not found, so chatbot-core records the error', async () => {
+      appointments.getAppointmentById.mockResolvedValue(null);
+
+      await eventWorkerService.emitEvent(data);
+
+      expect(appointments.getAppointmentById).toHaveBeenCalledWith('456');
+      expect(loggingService.eventReceived).toHaveBeenCalledWith(
+        expect.objectContaining({ patientPhone: undefined }),
+        expect.any(Function),
+      );
+    });
+
+    it('does not look the appointment up for a duplicate delivery', async () => {
+      loggingService.findByIdempotencyKey.mockResolvedValueOnce({
+        id: 42,
+        idempotencyKey: 'event:crm-evt-1',
+      });
+
+      await eventWorkerService.emitEvent(data, 'crm-evt-1');
+
+      expect(appointments.getAppointmentById).not.toHaveBeenCalled();
     });
 
     it('publishes the stored eventId and only the known fields', async () => {

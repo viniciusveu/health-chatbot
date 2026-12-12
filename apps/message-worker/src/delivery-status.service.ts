@@ -21,13 +21,13 @@ export class DeliveryStatusService {
    * so one older than the status already saved (sent after delivered) is
    * ignored. A message not delivered is logged by its id and error code,
    * which carry no patient data, once: not again for a repeated callback,
-   * nor when a delivery receipt arrived first.
+   * nor when a delivery receipt arrived first. Tells whether it was saved.
    */
   async record(
     sid: string,
     status: DeliveryStatus,
     errorCode?: string | null,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const saved = await this.deliveries.record({
       sid,
       status,
@@ -44,5 +44,6 @@ export class DeliveryStatusService {
         `Message ${sid} was not delivered (${status}${errorCode ? `, error ${errorCode}` : ''})`,
       );
     }
+    return saved;
   }
 }

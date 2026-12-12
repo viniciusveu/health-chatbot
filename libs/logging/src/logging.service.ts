@@ -4,7 +4,7 @@ import { LoggingRepository } from './logging.repository';
 import { LogDto } from '@app/shared/dtos';
 import { LogType, LogStatus } from '@app/shared/enums';
 import type { Claim, OutboxFor } from '@app/database';
-import { describeError } from '@app/shared/helpers';
+import { describeError, numberOfWhatsAppAddress } from '@app/shared/helpers';
 
 /**
  * How long a claim lasts without being renewed. holdClaim renews it while
@@ -53,7 +53,13 @@ export class LoggingService {
    * published without being saved.
    */
   async eventReceived(
-    { appointmentId, contextType, msgError, idempotencyKey }: Partial<LogDto>,
+    {
+      appointmentId,
+      contextType,
+      msgError,
+      idempotencyKey,
+      patientPhone,
+    }: Partial<LogDto>,
     outbox?: OutboxFor,
   ): Promise<number> {
     try {
@@ -64,6 +70,10 @@ export class LoggingService {
         contextType,
         receivedAt: new Date(),
       };
+
+      if (patientPhone) {
+        logToCreate.patientPhone = patientPhone;
+      }
 
       if (idempotencyKey) {
         logToCreate.idempotencyKey = idempotencyKey;
@@ -118,14 +128,21 @@ export class LoggingService {
   /**
    * Claims the WhatsApp message of an event for sending. Any status before
    * sending qualifies (the message can come from an event, a reply or the
-   * assistant), so only a second copy loses. A copy that takes over an
+   * assistant), so only a second copy loses, and so does a message that was
+   * skipped as no longer applying: it is `done`. A copy that takes over an
    * expired lease sends again: the patient may get the message twice if the
    * consumer died after Twilio accepted it, which beats never getting it.
    */
   async claimSend(id: number): Promise<Claim> {
     return this.loggingRepository.claim(
       id,
-      { notIn: [LogStatus.MESSAGE_SENDING, LogStatus.MESSAGE_SENT] },
+      {
+        notIn: [
+          LogStatus.MESSAGE_SENDING,
+          LogStatus.MESSAGE_SENT,
+          LogStatus.EVENT_SKIPPED,
+        ],
+      },
       LogStatus.MESSAGE_SENDING,
       CLAIM_LEASE_MS,
     );
@@ -264,6 +281,8 @@ export class LoggingService {
         type: LogType.INFO,
         status: LogStatus.MESSAGE_RECEIVED,
         contactInfo: msgData.from,
+        // The same key as the messages sent to the patient (SendGate)
+        patientPhone: numberOfWhatsAppAddress(msgData.from),
         msgContent: msgData.body,
         receivedAt: new Date(),
       };

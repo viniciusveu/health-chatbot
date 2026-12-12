@@ -10,8 +10,7 @@ import { MessageWorkerService } from './message-worker.service';
 import { Ctx, EventPattern, Payload, RmqContext } from '@nestjs/microservices';
 import { InternalContextOptions, QueuesEnum } from '@app/shared/enums';
 import { MessageDataDto, type ReceivedMessageDto } from '@app/shared/dtos';
-import { LoggingService } from '@app/logging';
-import { ack, deadLetter, retryLater } from '@app/rabbitmq';
+import { ack, deadLetter } from '@app/rabbitmq';
 import {
   TwilioSignatureGuard,
   TwilioSignedUrl,
@@ -19,6 +18,7 @@ import {
 import { DeliveryStatusService } from './delivery-status.service';
 import { deliveryStatusFromTwilio } from './twilio-delivery-status';
 import { MessageTracingInterceptor } from '@app/telemetry';
+import { SendGate } from './send-gate';
 
 // A span for each RabbitMQ message it handles
 @UseInterceptors(MessageTracingInterceptor)
@@ -28,21 +28,20 @@ export class MessageWorkerController {
 
   constructor(
     private readonly messageWorkerService: MessageWorkerService,
-    private readonly loggingService: LoggingService,
+    private readonly sendGate: SendGate,
     private readonly deliveryStatusService: DeliveryStatusService,
   ) {}
 
   /**
-   * The outbox delivers at least once, and a patient must not get the same
-   * WhatsApp twice: only the copy that claims the event sends it. The claim
-   * is renewed while the send runs (holdClaim).
+   * Queues the message for the send gate, which sends it in its turn (one
+   * at a time per patient, in order; see SendGate), and acks it. Queueing
+   * is one insert, so the message leaves RabbitMQ at once, whatever the
+   * patient's earlier messages are waiting for.
    *
-   * The queue is consumed with manual acks (see main.ts), and each outcome
-   * settles the delivery as in ChatbotController.handleOnce: acked once sent
-   * (a failed send is recorded on the event, not retried) or when already
-   * sent; back in the queue a minute later while another consumer holds the
-   * claim; dead-lettered without a valid eventId or log row, or when the
-   * claim or the send throws.
+   * The outbox delivers at least once, and a patient must not get the same
+   * WhatsApp twice: a copy of a message already queued or sent is acked and
+   * dropped. Dead-lettered without a valid eventId, contact or text, or log
+   * row, and when queueing throws (the database is down, say).
    */
   @EventPattern(InternalContextOptions.SEND_MESSAGE)
   async sendMessage(
@@ -57,25 +56,36 @@ export class MessageWorkerController {
       await deadLetter(context, QueuesEnum.MESSAGE_WORKER);
       return;
     }
+    if (
+      typeof data.contact !== 'string' ||
+      !data.contact ||
+      typeof data.message !== 'string'
+    ) {
+      this.logger.warn(
+        `Event ${eventId}: message to send without a contact or text, dead-lettered`,
+      );
+      await deadLetter(context, QueuesEnum.MESSAGE_WORKER);
+      return;
+    }
 
-    const claim = await this.loggingService.claimSend(eventId);
-    switch (claim.outcome) {
-      case 'claimed':
-        await this.loggingService.holdClaim(eventId, claim.token, () =>
-          this.messageWorkerService.sendMessage(data),
-        );
+    const outcome = await this.sendGate.enqueue({
+      eventId,
+      contact: data.contact,
+      message: data.message,
+    });
+    switch (outcome) {
+      case 'queued':
+        ack(context);
+        return;
+      case 'duplicate':
+        this.logger.warn(`Event ${eventId} is already queued, copy skipped`);
         ack(context);
         return;
       case 'done':
-        this.logger.warn(`Event ${eventId} was already sent, copy skipped`);
-        ack(context);
-        return;
-      case 'held':
         this.logger.warn(
-          (await retryLater(context, QueuesEnum.MESSAGE_WORKER))
-            ? `Event ${eventId} is claimed by another consumer, copy retried later`
-            : `Event ${eventId} is still claimed after every retry, copy dead-lettered`,
+          `Event ${eventId} was already sent or skipped, copy dropped`,
         );
+        ack(context);
         return;
       case 'missing':
         this.logger.warn(`Event ${eventId} has no log row, dead-lettered`);
@@ -98,7 +108,8 @@ export class MessageWorkerController {
    * Twilio's status callback for a message the worker sent (see
    * TwilioService.sendWhatsappMessage), signed like the webhook but over
    * TWILIO_STATUS_CALLBACK_URL. Statuses before the send (queued,
-   * sending) are acknowledged and not recorded.
+   * sending) are acknowledged and not recorded. A new status can let the
+   * patient's next message go (SendGate).
    */
   @Post('status')
   @UseGuards(TwilioSignatureGuard)
@@ -108,11 +119,15 @@ export class MessageWorkerController {
     if (!status || typeof data.MessageSid !== 'string' || !data.MessageSid) {
       return;
     }
-    await this.deliveryStatusService.record(
+    const saved = await this.deliveryStatusService.record(
       data.MessageSid,
       status,
       typeof data.ErrorCode === 'string' ? data.ErrorCode : undefined,
     );
+    if (saved) {
+      // The patient's next message may have been waiting for this one.
+      this.sendGate.nudge();
+    }
   }
 }
 

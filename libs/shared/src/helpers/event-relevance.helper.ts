@@ -1,4 +1,4 @@
-import { AppointmentStatus, ContextOptions } from '@app/shared/enums';
+import { AppointmentStatus, ContextOptions } from '../enums';
 
 /** The parts of an appointment that decide whether an event still applies */
 export interface AppointmentState {

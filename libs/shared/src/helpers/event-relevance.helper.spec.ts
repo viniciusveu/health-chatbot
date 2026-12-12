@@ -1,5 +1,5 @@
-import { AppointmentStatus, ContextOptions } from '@app/shared/enums';
-import { staleReason } from './event-relevance';
+import { AppointmentStatus, ContextOptions } from '../enums';
+import { staleReason } from './event-relevance.helper';
 
 describe('staleReason', () => {
   const now = new Date('2026-12-10T12:00:00Z');

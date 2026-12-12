@@ -51,6 +51,20 @@ describe('LoggingService', () => {
   });
 
   describe('eventReceived', () => {
+    it("saves the patient's number when the event names one", async () => {
+      (mockLoggingRepository.create as jest.Mock).mockResolvedValue(1);
+
+      await service.eventReceived({
+        appointmentId: 1,
+        contextType: ContextOptions.APPOINTMENT_CREATED,
+        patientPhone: '+5511999999999',
+      });
+
+      expect(mockLoggingRepository.create).toHaveBeenCalledWith(
+        expect.objectContaining({ patientPhone: '+5511999999999' }),
+      );
+    });
+
     it('should create a log with INFO type and EVENT_RECEIVED status', async () => {
       const logData: Partial<LogDto> = {
         appointmentId: 1,
@@ -145,7 +159,7 @@ describe('LoggingService', () => {
   });
 
   describe('claimSend', () => {
-    it('claims a send from any status before sending, with a lease', async () => {
+    it('claims a send from any status before sending but a skip, with a lease', async () => {
       (mockLoggingRepository.claim as jest.Mock).mockResolvedValue({
         outcome: 'done',
       });
@@ -153,7 +167,13 @@ describe('LoggingService', () => {
       await expect(service.claimSend(9)).resolves.toEqual({ outcome: 'done' });
       expect(mockLoggingRepository.claim).toHaveBeenCalledWith(
         9,
-        { notIn: [LogStatus.MESSAGE_SENDING, LogStatus.MESSAGE_SENT] },
+        {
+          notIn: [
+            LogStatus.MESSAGE_SENDING,
+            LogStatus.MESSAGE_SENT,
+            LogStatus.EVENT_SKIPPED,
+          ],
+        },
         LogStatus.MESSAGE_SENDING,
         CLAIM_LEASE_MS,
       );
@@ -456,6 +476,22 @@ describe('LoggingService', () => {
   });
 
   describe('messageReceived', () => {
+    it("saves the patient's number in the form sends use, for the send gate", async () => {
+      (mockLoggingRepository.create as jest.Mock).mockResolvedValue(1);
+
+      await service.messageReceived({
+        from: 'whatsapp:+5511999999999',
+        body: 'sim',
+      });
+
+      expect(mockLoggingRepository.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          contactInfo: 'whatsapp:+5511999999999',
+          patientPhone: '+5511999999999',
+        }),
+      );
+    });
+
     it('should create a log with MESSAGE_RECEIVED status', async () => {
       const msgData = {
         from: 'test',

@@ -7,7 +7,11 @@ import {
 } from '@app/outbox';
 import { LoggingService } from '@app/logging';
 import { AppointmentStatus, ContextOptions } from '@app/shared/enums';
-import { describeError, stackFrames } from '@app/shared/helpers';
+import {
+  describeError,
+  stackFrames,
+  whatsAppNumberOf,
+} from '@app/shared/helpers';
 import {
   LogDto,
   MessageDataDto,
@@ -135,7 +139,7 @@ export class MessageReceivedUseCase {
           () => [
             assistantQuestion({
               eventId: data.eventId,
-              contact: '+55' + contactNumber,
+              contact: whatsAppNumberOf(contactNumber),
               question: data.Body,
               followUp: decision.followUp,
             }),

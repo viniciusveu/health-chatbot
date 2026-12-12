@@ -1,12 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { TextGenerator } from '../ports/text-generator.port';
 import { EventDataDto, MessageDataDto } from '@app/shared/dtos';
-import { describeError, stackFrames } from '@app/shared/helpers';
+import { describeError, stackFrames, staleReason } from '@app/shared/helpers';
 import { AppointmentRepository } from '../../infrastructure/repositories/appointment.repository';
 import { OutboxRelay, sendMessage } from '@app/outbox';
 import { LoggingService } from '@app/logging';
 import { ContextOptions } from '@app/shared/enums';
-import { staleReason } from '../event-relevance';
 
 @Injectable()
 export class AppointmentCreatedUseCase {
