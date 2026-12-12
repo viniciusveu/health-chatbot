@@ -4,7 +4,7 @@ import { LoggingRepository } from './logging.repository';
 import { LogDto } from '@app/shared/dtos';
 import { LogType, LogStatus } from '@app/shared/enums';
 import type { Claim, OutboxFor } from '@app/database';
-import { describeError } from '@app/shared/helpers';
+import { describeError, numberOfWhatsAppAddress } from '@app/shared/helpers';
 
 /**
  * How long a claim lasts without being renewed. holdClaim renews it while
@@ -53,7 +53,13 @@ export class LoggingService {
    * published without being saved.
    */
   async eventReceived(
-    { appointmentId, contextType, msgError, idempotencyKey }: Partial<LogDto>,
+    {
+      appointmentId,
+      contextType,
+      msgError,
+      idempotencyKey,
+      patientPhone,
+    }: Partial<LogDto>,
     outbox?: OutboxFor,
   ): Promise<number> {
     try {
@@ -64,6 +70,10 @@ export class LoggingService {
         contextType,
         receivedAt: new Date(),
       };
+
+      if (patientPhone) {
+        logToCreate.patientPhone = patientPhone;
+      }
 
       if (idempotencyKey) {
         logToCreate.idempotencyKey = idempotencyKey;
@@ -264,6 +274,8 @@ export class LoggingService {
         type: LogType.INFO,
         status: LogStatus.MESSAGE_RECEIVED,
         contactInfo: msgData.from,
+        // The same key as the messages sent to the patient (SendGate)
+        patientPhone: numberOfWhatsAppAddress(msgData.from),
         msgContent: msgData.body,
         receivedAt: new Date(),
       };

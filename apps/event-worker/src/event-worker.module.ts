@@ -16,6 +16,7 @@ import { HubSpotWebhookService } from './integrations/hubspot/hubspot-webhook.se
 import { HubSpotFeedbackController } from './integrations/hubspot/hubspot-feedback.controller';
 import { HubSpotFeedbackSyncService } from './integrations/hubspot/hubspot-feedback-sync.service';
 import { TelemetryModule } from '@app/telemetry';
+import { DatabaseModule } from '@app/database';
 
 @Module({
   imports: [
@@ -23,6 +24,8 @@ import { TelemetryModule } from '@app/telemetry';
     TelemetryModule,
     AuthModule,
     LoggingModule,
+    // The appointment's patient, saved with each event (EventWorkerService)
+    DatabaseModule,
     ConfigModule.forRoot({
       isGlobal: true,
       envFilePath: ['.env', 'apps/event-worker/.env'],

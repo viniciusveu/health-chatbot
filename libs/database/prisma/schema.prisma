@@ -76,6 +76,10 @@ model MessageLog {
   msgContent     String?      @map("msg_content")
   msgError       String?      @map("msg_error")
   contactInfo    String?      @map("contact_info")
+  /// The patient's WhatsApp number in E.164 (+5511...), set when the row is
+  /// created: from the event's appointment, or from the patient's message.
+  /// The send gate finds a patient's earlier rows by it (see SendGate).
+  patientPhone   String?      @map("patient_phone")
   /// Deduplicates retried deliveries (external events, Twilio webhooks)
   idempotencyKey String?      @unique @map("idempotency_key")
   /// Until when the consumer that claimed the row may work on it (see LoggingService.claimEvent)
@@ -83,6 +87,9 @@ model MessageLog {
   /// Identifies the current claim, so only its holder can renew it
   claimToken     String?      @map("claim_token") @db.Uuid
   Appointment    Appointment? @relation(fields: [appointmentId], references: [id])
+  OutgoingMessage OutgoingMessage?
+
+  @@index([patientPhone, id])
 }
 
 model Appointment {
@@ -177,4 +184,24 @@ model OutboxMessage {
   leaseToken   String?   @map("lease_token") @db.Uuid
 
   @@index([publishedAt, availableAt])
+}
+
+/// A WhatsApp waiting for its turn, until the message-worker's send gate
+/// sends it (SendGate). One per MessageLog row, which tracks the send:
+/// messages to one number go out one at a time, in the order of their rows,
+/// each after the previous one was delivered or a time limit passed. The row
+/// is deleted once the message was sent, failed or was skipped.
+model OutgoingMessage {
+  eventId      Int        @id @map("event_id")
+  /// The patient's WhatsApp number in E.164: the order holds per number
+  contact      String
+  body         String
+  /// W3C trace context of the consumer that queued it: the send continues
+  /// the trace of the event that caused it
+  traceContext Json?      @map("trace_context")
+  /// timestamptz: compared with now() (see OutboxMessage.createdAt)
+  createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  MessageLog   MessageLog @relation(fields: [eventId], references: [id])
+
+  @@index([contact, eventId])
 }

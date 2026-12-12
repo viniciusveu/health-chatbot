@@ -62,7 +62,9 @@ describe('DeliveryStatusService', () => {
   it('does not warn again when the failure was already saved or a receipt won', async () => {
     deliveries.record.mockResolvedValue(false);
 
-    await service.record('SM1', DeliveryStatus.UNDELIVERED, '63016');
+    await expect(
+      service.record('SM1', DeliveryStatus.UNDELIVERED, '63016'),
+    ).resolves.toBe(false);
 
     expect(warn).not.toHaveBeenCalled();
   });

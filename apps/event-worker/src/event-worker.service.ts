@@ -1,7 +1,9 @@
 import { LoggingService } from '@app/logging';
 import { chatbotEvent, OutboxRelay } from '@app/outbox';
+import type { AppointmentRepositoryInterface } from '@app/database';
 import { EventDataDto, LogDto } from '@app/shared/dtos';
-import { Injectable, Logger } from '@nestjs/common';
+import { whatsAppNumberOf } from '@app/shared/helpers';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 
 export interface EmitEventResult {
   eventId: number;
@@ -16,6 +18,8 @@ export class EventWorkerService {
   constructor(
     private readonly loggingService: LoggingService,
     private readonly outboxRelay: OutboxRelay,
+    @Inject('AppointmentRepository')
+    private readonly appointments: AppointmentRepositoryInterface,
   ) {}
 
   /**
@@ -52,6 +56,8 @@ export class EventWorkerService {
       return this.duplicateOf(previous);
     }
 
+    const patientPhone = await this.patientPhoneOf(data.appointmentId);
+
     let eventId: number;
     try {
       eventId = await this.loggingService.eventReceived(
@@ -59,6 +65,7 @@ export class EventWorkerService {
           appointmentId: +data.appointmentId,
           contextType: event,
           idempotencyKey: key,
+          patientPhone,
         },
         // The fields chatbot-core reads, named one by one: the request body
         // can carry others (an eventId of its own included), and they must
@@ -85,6 +92,24 @@ export class EventWorkerService {
     // Publishes now instead of at the relay's next poll.
     this.outboxRelay.nudge();
     return { eventId, duplicate: false };
+  }
+
+  /**
+   * The WhatsApp number of the appointment's patient, saved with the event
+   * from the start: while chatbot-core writes this event's message, the
+   * send gate holds the patient's later messages behind it (SendGate). An
+   * appointment not found leaves it unknown; chatbot-core records the error.
+   */
+  private async patientPhoneOf(
+    appointmentId: EventDataDto['appointmentId'],
+  ): Promise<string | undefined> {
+    const appointment = await this.appointments.getAppointmentById(
+      `${appointmentId}`,
+    );
+    const phone: unknown = appointment?.Patient?.phone;
+    return typeof phone === 'string' && phone
+      ? whatsAppNumberOf(phone)
+      : undefined;
   }
 
   private async findPrevious(key?: string): Promise<LogDto | null> {

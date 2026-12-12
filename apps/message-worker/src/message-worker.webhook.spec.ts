@@ -5,7 +5,7 @@ import request from 'supertest';
 import { getExpectedTwilioSignature } from 'twilio';
 import { MessageWorkerController } from './message-worker.controller';
 import { MessageWorkerService } from './message-worker.service';
-import { LoggingService } from '@app/logging';
+import { SendGate } from './send-gate';
 import { DeliveryStatusService } from './delivery-status.service';
 import { DeliveryStatus } from '@app/shared/enums';
 
@@ -26,6 +26,7 @@ describe('POST /messages/webhook (Twilio signature)', () => {
   let app: INestApplication;
   const mockService = { sendMessage: jest.fn(), receiveMessage: jest.fn() };
   const mockDeliveryStatus = { record: jest.fn() };
+  const mockSendGate = { enqueue: jest.fn(), nudge: jest.fn() };
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
@@ -39,7 +40,7 @@ describe('POST /messages/webhook (Twilio signature)', () => {
       providers: [
         { provide: MessageWorkerService, useValue: mockService },
         // Used by the RabbitMQ handler only.
-        { provide: LoggingService, useValue: {} },
+        { provide: SendGate, useValue: mockSendGate },
         { provide: DeliveryStatusService, useValue: mockDeliveryStatus },
       ],
     }).compile();
@@ -116,6 +117,7 @@ describe('POST /messages/status (Twilio status callback)', () => {
   };
   let app: INestApplication;
   const mockDeliveryStatus = { record: jest.fn() };
+  const mockSendGate = { enqueue: jest.fn(), nudge: jest.fn() };
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
@@ -134,7 +136,7 @@ describe('POST /messages/status (Twilio status callback)', () => {
       controllers: [MessageWorkerController],
       providers: [
         { provide: MessageWorkerService, useValue: {} },
-        { provide: LoggingService, useValue: {} },
+        { provide: SendGate, useValue: mockSendGate },
         { provide: DeliveryStatusService, useValue: mockDeliveryStatus },
       ],
     }).compile();
@@ -160,7 +162,9 @@ describe('POST /messages/status (Twilio status callback)', () => {
       .type('form')
       .send(params);
 
-  it('records the status Twilio signed over the status URL', async () => {
+  it('records the status Twilio signed over the status URL, and lets the next message go', async () => {
+    mockDeliveryStatus.record.mockResolvedValueOnce(true);
+
     await post(CALLBACK).expect(201);
 
     expect(mockDeliveryStatus.record).toHaveBeenCalledWith(
@@ -168,6 +172,15 @@ describe('POST /messages/status (Twilio status callback)', () => {
       DeliveryStatus.UNDELIVERED,
       '63016',
     );
+    expect(mockSendGate.nudge).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not nudge the send gate for a status that changed nothing', async () => {
+    mockDeliveryStatus.record.mockResolvedValueOnce(false);
+
+    await post({ ...CALLBACK, MessageStatus: 'sent' }).expect(201);
+
+    expect(mockSendGate.nudge).not.toHaveBeenCalled();
   });
 
   it('rejects a callback signed over the webhook URL', async () => {

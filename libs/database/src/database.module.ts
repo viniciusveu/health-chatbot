@@ -12,6 +12,8 @@ import { OutboxRepositoryPrisma } from './repositories/outbox/outbox.repository.
 import { OutboxRepositoryKnex } from './repositories/outbox/outbox.repository.knex';
 import { MessageDeliveryRepositoryPrisma } from './repositories/delivery/message-delivery.repository.prisma';
 import { MessageDeliveryRepositoryKnex } from './repositories/delivery/message-delivery.repository.knex';
+import { OutgoingMessageRepositoryPrisma } from './repositories/outgoing/outgoing-message.repository.prisma';
+import { OutgoingMessageRepositoryKnex } from './repositories/outgoing/outgoing-message.repository.knex';
 
 @Module({
   providers: [
@@ -66,6 +68,14 @@ import { MessageDeliveryRepositoryKnex } from './repositories/delivery/message-d
           : new MessageDeliveryRepositoryKnex(),
       inject: [PrismaService],
     },
+    {
+      provide: 'OutgoingMessageRepository',
+      useFactory: (prisma: PrismaService) =>
+        process.env.DB_TYPE === 'prisma'
+          ? new OutgoingMessageRepositoryPrisma(prisma)
+          : new OutgoingMessageRepositoryKnex(),
+      inject: [PrismaService],
+    },
     RepositoryFactory,
   ],
   exports: [
@@ -74,6 +84,7 @@ import { MessageDeliveryRepositoryKnex } from './repositories/delivery/message-d
     'FeedbackRepository',
     'OutboxRepository',
     'MessageDeliveryRepository',
+    'OutgoingMessageRepository',
     RepositoryFactory,
   ],
 })

@@ -71,6 +71,7 @@ CREATE TABLE "MessageLog" (
     "msg_content" TEXT,
     "msg_error" TEXT,
     "contact_info" TEXT,
+    "patient_phone" TEXT,
     "idempotency_key" TEXT,
     "claimed_until" TIMESTAMPTZ(3),
     "claim_token" UUID,
@@ -156,6 +157,17 @@ CREATE TABLE "OutboxMessage" (
     CONSTRAINT "OutboxMessage_pkey" PRIMARY KEY ("id")
 );
 
+-- CreateTable
+CREATE TABLE "OutgoingMessage" (
+    "event_id" INTEGER NOT NULL,
+    "contact" TEXT NOT NULL,
+    "body" TEXT NOT NULL,
+    "trace_context" JSONB,
+    "created_at" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "OutgoingMessage_pkey" PRIMARY KEY ("event_id")
+);
+
 -- CreateIndex
 CREATE UNIQUE INDEX "Physician_crm_key" ON "Physician"("crm");
 
@@ -169,10 +181,16 @@ CREATE UNIQUE INDEX "Ambulance_plate_number_key" ON "Ambulance"("plate_number");
 CREATE UNIQUE INDEX "MessageLog_idempotency_key_key" ON "MessageLog"("idempotency_key");
 
 -- CreateIndex
+CREATE INDEX "MessageLog_patient_phone_id_idx" ON "MessageLog"("patient_phone", "id");
+
+-- CreateIndex
 CREATE UNIQUE INDEX "Appointment_Details_appointment_id_key" ON "Appointment_Details"("appointment_id");
 
 -- CreateIndex
 CREATE INDEX "OutboxMessage_published_at_available_at_idx" ON "OutboxMessage"("published_at", "available_at");
+
+-- CreateIndex
+CREATE INDEX "OutgoingMessage_contact_event_id_idx" ON "OutgoingMessage"("contact", "event_id");
 
 -- AddForeignKey
 ALTER TABLE "Physician_Specialty" ADD CONSTRAINT "Physician_Specialty_specialty_id_fkey" FOREIGN KEY ("specialty_id") REFERENCES "Specialty"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
@@ -200,3 +218,6 @@ ALTER TABLE "Schedule" ADD CONSTRAINT "Schedule_physician_id_fkey" FOREIGN KEY (
 
 -- AddForeignKey
 ALTER TABLE "Appointment_Details" ADD CONSTRAINT "Appointment_Details_appointment_id_fkey" FOREIGN KEY ("appointment_id") REFERENCES "Appointment"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "OutgoingMessage" ADD CONSTRAINT "OutgoingMessage_event_id_fkey" FOREIGN KEY ("event_id") REFERENCES "MessageLog"("id") ON DELETE RESTRICT ON UPDATE CASCADE;

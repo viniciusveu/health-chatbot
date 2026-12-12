@@ -51,6 +51,20 @@ describe('LoggingService', () => {
   });
 
   describe('eventReceived', () => {
+    it("saves the patient's number when the event names one", async () => {
+      (mockLoggingRepository.create as jest.Mock).mockResolvedValue(1);
+
+      await service.eventReceived({
+        appointmentId: 1,
+        contextType: ContextOptions.APPOINTMENT_CREATED,
+        patientPhone: '+5511999999999',
+      });
+
+      expect(mockLoggingRepository.create).toHaveBeenCalledWith(
+        expect.objectContaining({ patientPhone: '+5511999999999' }),
+      );
+    });
+
     it('should create a log with INFO type and EVENT_RECEIVED status', async () => {
       const logData: Partial<LogDto> = {
         appointmentId: 1,
@@ -456,6 +470,22 @@ describe('LoggingService', () => {
   });
 
   describe('messageReceived', () => {
+    it("saves the patient's number in the form sends use, for the send gate", async () => {
+      (mockLoggingRepository.create as jest.Mock).mockResolvedValue(1);
+
+      await service.messageReceived({
+        from: 'whatsapp:+5511999999999',
+        body: 'sim',
+      });
+
+      expect(mockLoggingRepository.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          contactInfo: 'whatsapp:+5511999999999',
+          patientPhone: '+5511999999999',
+        }),
+      );
+    });
+
     it('should create a log with MESSAGE_RECEIVED status', async () => {
       const msgData = {
         from: 'test',

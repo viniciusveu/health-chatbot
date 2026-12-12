@@ -4,7 +4,7 @@ import { MessageWorkerService } from './message-worker.service';
 import { MessageDataDto, type ReceivedMessageDto } from '@app/shared/dtos';
 import { TwilioSignatureGuard } from './guards/twilio-signature.guard';
 import { DeliveryStatusService } from './delivery-status.service';
-import { LoggingService } from '@app/logging';
+import { SendGate } from './send-gate';
 import { Logger } from '@nestjs/common';
 import type { RmqContext } from '@nestjs/microservices';
 
@@ -13,12 +13,7 @@ const mockMessageWorkerService = {
   sendMessage: jest.fn(),
   receiveMessage: jest.fn(),
 };
-const mockLoggingService = {
-  claimSend: jest.fn(),
-  holdClaim: jest.fn((_id: number, _token: string, run: () => unknown) =>
-    run(),
-  ),
-};
+const mockSendGate = { enqueue: jest.fn(), nudge: jest.fn() };
 
 /** A delivery's context, with the channel that settles it */
 function delivery() {
@@ -46,10 +41,7 @@ describe('MessageWorkerController', () => {
     // Reset mocks before each test to ensure isolation
     jest.clearAllMocks();
     jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
-    mockLoggingService.claimSend.mockResolvedValue({
-      outcome: 'claimed',
-      token: 'token-a',
-    });
+    mockSendGate.enqueue.mockResolvedValue('queued');
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [MessageWorkerController],
@@ -59,7 +51,7 @@ describe('MessageWorkerController', () => {
           provide: MessageWorkerService,
           useValue: mockMessageWorkerService,
         },
-        { provide: LoggingService, useValue: mockLoggingService },
+        { provide: SendGate, useValue: mockSendGate },
         { provide: DeliveryStatusService, useValue: { record: jest.fn() } },
       ],
     })
@@ -84,58 +76,41 @@ describe('MessageWorkerController', () => {
       eventId: 456,
     };
 
-    it('claims the event, sends the message, then acks it', async () => {
+    it('queues the message for the send gate, then acks it', async () => {
       const { context, channel } = delivery();
 
       await controller.sendMessage(testData, context);
 
-      expect(mockLoggingService.claimSend).toHaveBeenCalledWith(456);
-      expect(mockLoggingService.holdClaim).toHaveBeenCalledWith(
-        456,
-        'token-a',
-        expect.any(Function),
-      );
-      expect(mockMessageWorkerService.sendMessage).toHaveBeenCalledWith(
-        testData,
-      );
+      expect(mockSendGate.enqueue).toHaveBeenCalledWith({
+        eventId: 456,
+        contact: '+1112223333',
+        message: 'Test message via event',
+      });
+      // The gate sends it in its turn, not the consumer.
+      expect(mockMessageWorkerService.sendMessage).not.toHaveBeenCalled();
       expect(channel.ack).toHaveBeenCalledTimes(1);
       expect(channel.nack).not.toHaveBeenCalled();
     });
 
-    it('acks, without sending it, a copy of a message already sent', async () => {
-      mockLoggingService.claimSend.mockResolvedValue({ outcome: 'done' });
-      const { context, channel } = delivery();
+    it.each(['duplicate', 'done'])(
+      'acks and drops a copy of a message already %s',
+      async (outcome) => {
+        mockSendGate.enqueue.mockResolvedValue(outcome);
+        const { context, channel } = delivery();
 
-      await controller.sendMessage(testData, context);
+        await controller.sendMessage(testData, context);
 
-      expect(mockMessageWorkerService.sendMessage).not.toHaveBeenCalled();
-      expect(channel.ack).toHaveBeenCalledTimes(1);
-    });
-
-    it('sends a copy back to the queue later while another consumer holds the claim', async () => {
-      mockLoggingService.claimSend.mockResolvedValue({ outcome: 'held' });
-      const { context, channel } = delivery();
-
-      await controller.sendMessage(testData, context);
-
-      expect(mockMessageWorkerService.sendMessage).not.toHaveBeenCalled();
-      expect(channel.sendToQueue).toHaveBeenCalledWith(
-        'message_worker_queue.retry',
-        expect.any(Buffer),
-        expect.objectContaining({ expiration: '60000' }),
-        expect.any(Function),
-      );
-      expect(channel.ack).toHaveBeenCalledTimes(1);
-      expect(channel.nack).not.toHaveBeenCalled();
-    });
+        expect(channel.ack).toHaveBeenCalledTimes(1);
+        expect(channel.nack).not.toHaveBeenCalled();
+      },
+    );
 
     it('dead-letters a message whose event has no log row', async () => {
-      mockLoggingService.claimSend.mockResolvedValue({ outcome: 'missing' });
+      mockSendGate.enqueue.mockResolvedValue('missing');
       const { context, channel } = delivery();
 
       await controller.sendMessage(testData, context);
 
-      expect(mockMessageWorkerService.sendMessage).not.toHaveBeenCalled();
       expect(channel.nack).toHaveBeenCalledWith(
         expect.anything(),
         false,
@@ -143,7 +118,7 @@ describe('MessageWorkerController', () => {
       );
     });
 
-    it('dead-letters a message without a valid eventId, without claiming anything', async () => {
+    it('dead-letters a message without a valid eventId, without queueing it', async () => {
       const { context, channel } = delivery();
 
       await controller.sendMessage(
@@ -151,8 +126,7 @@ describe('MessageWorkerController', () => {
         context,
       );
 
-      expect(mockLoggingService.claimSend).not.toHaveBeenCalled();
-      expect(mockMessageWorkerService.sendMessage).not.toHaveBeenCalled();
+      expect(mockSendGate.enqueue).not.toHaveBeenCalled();
       expect(channel.nack).toHaveBeenCalledWith(
         expect.anything(),
         false,
@@ -160,14 +134,37 @@ describe('MessageWorkerController', () => {
       );
     });
 
-    it('leaves a delivery whose send threw to Nest, which dead-letters it', async () => {
+    it.each([
+      ['contact', { contact: undefined }],
+      ['empty contact', { contact: '' }],
+      ['text', { message: undefined }],
+    ])(
+      'dead-letters a message without a %s, without queueing it',
+      async (_missing, change) => {
+        const { context, channel } = delivery();
+
+        await controller.sendMessage(
+          { ...testData, ...change } as MessageDataDto,
+          context,
+        );
+
+        expect(mockSendGate.enqueue).not.toHaveBeenCalled();
+        expect(channel.nack).toHaveBeenCalledWith(
+          expect.anything(),
+          false,
+          false,
+        );
+      },
+    );
+
+    it('leaves a delivery whose queueing threw to Nest, which dead-letters it', async () => {
       // nackOnInternalError: settling it here too would close the channel.
-      const serviceError = new Error('Service failed to send');
-      mockMessageWorkerService.sendMessage.mockRejectedValueOnce(serviceError);
+      const databaseError = new Error('database down');
+      mockSendGate.enqueue.mockRejectedValueOnce(databaseError);
       const { context, channel } = delivery();
 
       await expect(controller.sendMessage(testData, context)).rejects.toThrow(
-        serviceError,
+        databaseError,
       );
       expect(channel.ack).not.toHaveBeenCalled();
       expect(channel.nack).not.toHaveBeenCalled();

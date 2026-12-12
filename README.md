@@ -63,7 +63,7 @@ flowchart LR
 | --- | --- |
 | `event-worker` | Integration boundary. Receives HubSpot webhooks and authenticated REST events, and writes chatbot outcomes back to HubSpot. |
 | `chatbot-core` | Conversation logic (clean architecture use cases). Generates messages through a `TextGenerator` port (Gemini adapter by default), owns the conversation state, and routes everything that is not an answer to a pending question to the assistant. |
-| `message-worker` | WhatsApp gateway. Sends through Twilio with retries and receives Twilio webhooks. |
+| `message-worker` | WhatsApp gateway. Sends through Twilio, one message at a time per patient and in order, and receives Twilio webhooks and delivery statuses. |
 | `assistant-worker` | Python RAG agent: retrieves from pgvector, answers with a citation, or hands off. See [apps/assistant](apps/assistant/README.md). |
 | `reporting` | Read-only reports for managers (appointments by status, ratings per physician), with ASP.NET Core minimal APIs and EF Core over the Prisma schema. See [apps/reporting](apps/reporting/README.md). |
 
@@ -129,7 +129,22 @@ sequenceDiagram
   skipped once the appointment has started, or if the patient confirmed or cancelled after the
   event was received (`Appointment.status_changed_at`); an answer from before the event, as for
   a rescheduled appointment, does not count. A rating request is skipped once the appointment
-  was rated. A skipped event is recorded as `event_skipped`, and no WhatsApp goes out.
+  was rated. A skipped event is recorded as `event_skipped`, and no WhatsApp goes out. The
+  message-worker checks again right before sending, since a message can also wait there.
+- Messages to a patient go out one at a time, in order. Nothing on the way keeps the order of
+  two messages to the same patient: chatbot-core handles several events at once (and an LLM
+  call takes seconds), the assistant publishes straight to the message-worker, a failed publish
+  is retried while later ones pass it, and WhatsApp does not deliver two messages sent close
+  together in order. So the order is restored at the last step. The message-worker queues each
+  message in `OutgoingMessage` and acks it, and a send gate sends, per patient, the oldest one
+  queued once no earlier event or message of the patient may still lead to a WhatsApp, and the
+  previous one sent was delivered (as Twilio's status callbacks report it). A message waits at
+  most `SEND_ORDER_MAX_WAIT_MS` (30 s): a phone that is off confirms nothing until it is back,
+  and only that patient waits. Different patients never wait for each other. Several workers
+  can run the gate, since each send is claimed on its `MessageLog` row. Postgres does not allow
+  `FOR UPDATE` with `DISTINCT ON`, so the gate picks each patient's oldest message with
+  `DISTINCT ON` and relies on that claim instead. Its queries are tested against a real
+  Postgres (`npm run test:int`).
 - Twilio sends are retried with exponential backoff and full jitter, but only on errors where
   the message certainly was not sent (429, 503, connection refused). The Messages API has no
   idempotency key, so a blind retry could text a patient twice.
@@ -251,8 +266,8 @@ docker compose run --rm assistant-worker assistant-ingest   # embed the knowledg
 Dead letters (messages that failed, could not be handled or expired) wait in `<queue>.dlq`.
 List them, by pattern and event id only, and move them back to their queue once the cause is
 fixed. Consumers skip a message that was already handled, so replaying is safe. A replayed
-`chatbot_queue` event is also checked against its appointment (see Reliability); a message in
-`message_worker_queue.dlq` was already written and is not checked again:
+event is also checked against its appointment (see Reliability), in chatbot-core and again
+right before its message is sent:
 
 ```bash
 npm run dlq -- list chatbot_queue                    # chatbot_queue, message_worker_queue, integrations_queue
@@ -264,6 +279,8 @@ Tests:
 ```bash
 npm ci && npx prisma generate
 npm run lint:check && npm run typecheck && npm run test:ci
+# The send gate's queries against Postgres: any server where the user may create databases
+TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres npm run test:int
 
 (cd apps/assistant && uv sync && uv run pytest)  # see apps/assistant/README.md for integration tests
 (cd apps/reporting && dotnet test)               # needs Docker (Testcontainers)
@@ -302,10 +319,11 @@ docs/               integration guides
   queues keep a 120 s TTL, and RabbitMQ keeps a message's expiry when it delivers it again, so
   a consumer that dies after a handler ran for over two minutes leaves an expired message. A
   longer TTL needs the queues recreated.
-- **Order per patient is not enforced yet.** Two messages to the same patient can be sent
-  concurrently, and WhatsApp does not promise to deliver them in the order they were sent.
-  The delivery status above is the first step: the next one holds a patient's next message
-  until the previous one was delivered.
+- **Order per patient has a time limit.** A message that waited `SEND_ORDER_MAX_WAIT_MS` goes
+  even if the previous one was not delivered, and an unfinished row of the patient (a question
+  the assistant parked for an operator, say) holds later messages only for 5 minutes after it
+  was received. Without `TWILIO_STATUS_CALLBACK_URL` nothing reports deliveries, so the gate
+  only keeps the order in which messages are handed to Twilio.
 - **The Python assistant is not traced yet.** A question it answers ends the trace of the
   message that asked it, and its reply starts a new one in message-worker.
 - **Conversation state** is derived from the last outbound message. A dedicated conversation
