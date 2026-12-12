@@ -196,12 +196,13 @@ sequenceDiagram
   OpenAI) for search, through LangChain. At startup it checks, without an API call, that the
   index was built with the current embedding model, since vectors from two models are not
   comparable.
-- A LangGraph state machine applies deterministic emergency guardrails (SAMU 192) before any
-  LLM call. It answers only when retrieval clears a calibrated threshold and the structured
+- A LangGraph state machine applies deterministic emergency guardrails (SAMU 192) and a
+  prompt injection check before any LLM call. It answers only when retrieval clears a calibrated threshold and the structured
   output cites sections that were actually retrieved. Otherwise it hands off and records the
   reason.
 - An offline evaluation reports hit@k, MRR, the threshold that best separates in-scope from
-  out-of-scope questions, and the agent's route accuracy.
+  out-of-scope questions, and the agent's route accuracy, with adversarial cases (injection,
+  other people's data, off-topic requests) on their own line.
 
 **Reporting (C#/.NET 10)**
 - EF Core maps the tables Prisma owns, without migrations, and only the columns the reports
