@@ -3,6 +3,7 @@ import type { FeedbackRepositoryInterface } from './feedback.repository.interfac
 import type { OutboxFor } from '../outbox/outbox.repository.interface';
 import { saveOutbox } from '../outbox/outbox.repository.prisma';
 import type { Feedback } from '../../generated/prisma/client';
+import { FeedbackType } from '@app/shared/enums/feedback-type.enum';
 
 export class FeedbackRepositoryPrisma implements FeedbackRepositoryInterface {
   constructor(private readonly prisma: PrismaService) {}
@@ -19,5 +20,13 @@ export class FeedbackRepositoryPrisma implements FeedbackRepositoryInterface {
       await saveOutbox(tx, outbox(feedbackCreated.id));
       return feedbackCreated.id;
     });
+  }
+
+  async hasAppointmentFeedback(appointmentId: number): Promise<boolean> {
+    const feedback = await this.prisma.feedback.findFirst({
+      where: { appointmentId, type: FeedbackType.APPOINTMENT_FEEDBACK },
+      select: { id: true },
+    });
+    return feedback !== null;
   }
 }

@@ -23,6 +23,7 @@ describe('LoggingService', () => {
       claim: jest.fn(),
       renewClaim: jest.fn(),
       findByIdempotencyKey: jest.fn(),
+      findById: jest.fn(),
     };
 
     const mockRepositoryFactory = {
@@ -321,6 +322,27 @@ describe('LoggingService', () => {
     });
   });
 
+  describe('eventSkipped', () => {
+    it('marks the event as skipped, with no contact or message', async () => {
+      await service.eventSkipped(7);
+
+      expect(mockLoggingRepository.update).toHaveBeenCalledWith(7, {
+        status: LogStatus.EVENT_SKIPPED,
+      });
+    });
+
+    it('is fenced by the claim token inside holdClaim', async () => {
+      await service.holdClaim(7, 'token-a', () => service.eventSkipped(7));
+
+      expect(mockLoggingRepository.update).toHaveBeenCalledWith(
+        7,
+        { status: LogStatus.EVENT_SKIPPED },
+        undefined,
+        'token-a',
+      );
+    });
+  });
+
   describe('eventProcessed', () => {
     it('should update a log with EVENT_PROCESSED status', async () => {
       const logData: Partial<LogDto> = {
@@ -593,6 +615,14 @@ describe('LoggingService', () => {
       expect(mockLoggingRepository.findByIdempotencyKey).toHaveBeenCalledWith(
         'event:crm-evt-1',
       );
+    });
+
+    it('should look up a log by id', async () => {
+      const log = { id: 7, receivedAt: new Date('2026-12-09T18:00:00Z') };
+      (mockLoggingRepository.findById as jest.Mock).mockResolvedValue(log);
+
+      await expect(service.findById(7)).resolves.toBe(log);
+      expect(mockLoggingRepository.findById).toHaveBeenCalledWith(7);
     });
   });
 });

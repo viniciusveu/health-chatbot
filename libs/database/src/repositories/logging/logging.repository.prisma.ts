@@ -124,4 +124,9 @@ export class LoggingRepositoryPrisma implements LoggingRepositoryInterface {
     });
     return log as LogDto | null;
   }
+
+  async findById(id: number): Promise<LogDto | null> {
+    const log = await this.prisma.messageLog.findUnique({ where: { id } });
+    return log as LogDto | null;
+  }
 }
