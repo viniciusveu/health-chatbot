@@ -149,6 +149,21 @@ def test_one_slow_answer_cannot_expire_the_questions_behind_it(recorded, provide
     assert attempts * llm.kwargs["timeout"] < 120  # assistant_queue TTL, in seconds
 
 
+@pytest.mark.parametrize("provider", ["anthropic", "openai"])
+def test_a_follow_ups_rewrite_and_answer_together_fit_in_the_queue_ttl(recorded, provider):
+    from assistant.agent.rewriter import make_question_rewriter
+
+    config = settings(CHAT_PROVIDER=provider, ANTHROPIC_API_KEY="sk-test", OPENAI_API_KEY="sk-test")
+    generator_module.make_answer_generator(config)
+    make_question_rewriter(config)
+
+    answer, rewrite = recorded
+    worst_case = sum((llm.kwargs["max_retries"] + 1) * llm.kwargs["timeout"] for llm in recorded)
+    assert worst_case < 120  # assistant_queue TTL, in seconds
+    assert rewrite.kwargs["max_retries"] == 0
+    assert rewrite.kwargs["max_tokens"] < answer.kwargs["max_tokens"]
+
+
 def test_openai_does_not_store_questions(recorded):
     generator_module.make_answer_generator(
         settings(CHAT_PROVIDER="openai", OPENAI_API_KEY="sk-test", CHAT_MODEL="gpt-6.2-astra")

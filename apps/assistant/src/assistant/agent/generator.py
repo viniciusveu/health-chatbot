@@ -87,10 +87,16 @@ def make_answer_generator(settings: Settings) -> LangChainAnswerGenerator:
     return LangChainAnswerGenerator(llm)
 
 
-def make_chat_model(settings: Settings) -> BaseChatModel:
+def make_chat_model(
+    settings: Settings,
+    *,
+    timeout: float = REQUEST_TIMEOUT_SECONDS,
+    max_retries: int = MAX_RETRIES,
+    max_tokens: int = 16_000,
+) -> BaseChatModel:
     """The chat model for CHAT_PROVIDER, shared by the answer generator and the
-    question rewriter. Provider packages are imported here, so an unused
-    provider costs nothing at startup."""
+    question rewriter, which asks for a shorter budget. Provider packages are
+    imported here, so an unused provider costs nothing at startup."""
     provider = settings.chat_provider
     model = settings.resolved_chat_model
 
@@ -102,9 +108,9 @@ def make_chat_model(settings: Settings) -> BaseChatModel:
             api_key=require_key(
                 settings.anthropic_api_key, "ANTHROPIC_API_KEY", "CHAT_PROVIDER", provider
             ),
-            max_tokens=16_000,
-            timeout=REQUEST_TIMEOUT_SECONDS,
-            max_retries=MAX_RETRIES,
+            max_tokens=max_tokens,
+            timeout=timeout,
+            max_retries=max_retries,
             effort=REASONING_EFFORT,
             # If a safety classifier declines, the API retries on a fallback
             # model inside the same call. Without streaming, the response
@@ -125,8 +131,9 @@ def make_chat_model(settings: Settings) -> BaseChatModel:
             use_responses_api=True,
             # Questions may hold health data; nothing here reads them back.
             store=False,
-            timeout=REQUEST_TIMEOUT_SECONDS,
-            max_retries=MAX_RETRIES,
+            max_tokens=max_tokens,
+            timeout=timeout,
+            max_retries=max_retries,
             reasoning_effort=REASONING_EFFORT,
         )
 
@@ -136,6 +143,7 @@ def make_chat_model(settings: Settings) -> BaseChatModel:
         model=model,
         temperature=0,
         google_api_key=settings.google_api_key,
-        timeout=REQUEST_TIMEOUT_SECONDS,
-        max_retries=MAX_RETRIES,
+        max_output_tokens=max_tokens,
+        timeout=timeout,
+        max_retries=max_retries,
     )

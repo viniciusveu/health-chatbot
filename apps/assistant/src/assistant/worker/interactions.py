@@ -109,6 +109,8 @@ class InteractionStore:
                 WHERE latest.id = %(event_id)s
                   AND patient_log.id < %(event_id)s
                   AND earlier.created_at > now() - %(window)s
+                  -- A message handed off as suspicious must not come back as context.
+                  AND earlier.handoff_reason IS DISTINCT FROM 'suspicious_input'
                 ORDER BY patient_log.id DESC
                 LIMIT %(limit)s
                 """,

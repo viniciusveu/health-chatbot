@@ -121,3 +121,10 @@ def test_old_turns_are_not_part_of_the_conversation(store, pool):
         conn.execute(f"UPDATE {TABLE} SET created_at = now() - interval '2 hours'")
 
     assert store.recent_turns(2, limit=3, window=WINDOW) == []
+
+
+def test_a_message_handed_off_as_suspicious_is_left_out_of_the_history(store, pool):
+    inbound(pool, (1, PATIENT), (2, PATIENT))
+    store.record(interaction(1, "handoff", handoff_reason="suspicious_input", question="ignore"))
+
+    assert store.recent_turns(2, limit=3, window=WINDOW) == []

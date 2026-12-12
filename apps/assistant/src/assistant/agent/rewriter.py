@@ -27,6 +27,10 @@ logger = logging.getLogger(__name__)
 
 MAX_REWRITE_CHARS = 500
 """A rewrite longer than this is the model answering or rambling, not a question."""
+REWRITE_TIMEOUT_SECONDS = 10
+REWRITE_MAX_TOKENS = 1_024
+"""Room for a short question. Reasoning counts toward it on current models,
+which is why it is not smaller."""
 
 
 @dataclass(frozen=True)
@@ -81,5 +85,15 @@ class LangChainQuestionRewriter:
 
 
 def make_question_rewriter(settings: Settings) -> LangChainQuestionRewriter:
-    """Uses the same chat model as the answers, so one provider key is enough."""
-    return LangChainQuestionRewriter(make_chat_model(settings))
+    """Same provider and model as the answers, so one key is enough, but its own
+    client: one short attempt. A question waits at most 120 s in the queue, the
+    answer can take two 40 s attempts, and a failed rewrite only costs the
+    context, so the rewrite must not be what makes a question expire."""
+    return LangChainQuestionRewriter(
+        make_chat_model(
+            settings,
+            timeout=REWRITE_TIMEOUT_SECONDS,
+            max_retries=0,
+            max_tokens=REWRITE_MAX_TOKENS,
+        )
+    )
