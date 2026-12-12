@@ -1,13 +1,16 @@
 """Answer generation grounded on retrieved sections."""
 
-from typing import Literal, Protocol
+import logging
+from typing import Any, Literal, Protocol
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
 from assistant.config import Settings, require_key
 from assistant.knowledge.store import SearchResult
+
+logger = logging.getLogger("assistant.generator")
 
 # Questions wait at most 120 s in assistant_queue and the worker answers one at
 # a time, so a slow answer must not make the questions behind it expire. Two
@@ -58,6 +61,26 @@ def format_sections(sections: list[SearchResult]) -> str:
     return "\n\n".join(f"[id: {s.id}]\n{s.document} > {s.section}\n{s.content}" for s in sections)
 
 
+CACHE_BREAKPOINT = {"type": "ephemeral"}
+
+
+def build_messages(
+    question: str, sections: list[SearchResult], cache_system_prompt: bool = False
+) -> list[BaseMessage]:
+    """The system prompt holds the rules and the sections, and the question
+    comes last. With the same sections (full_context mode), the system prompt
+    is byte-identical between questions, so `cache_system_prompt` marks it as a
+    prompt cache breakpoint: later questions read it from the cache."""
+    system = SYSTEM_PROMPT.format(sections=format_sections(sections))
+    if cache_system_prompt:
+        content: str | list[str | dict] = [
+            {"type": "text", "text": system, "cache_control": CACHE_BREAKPOINT}
+        ]
+    else:
+        content = system
+    return [SystemMessage(content=content), HumanMessage(content=question)]
+
+
 class LangChainAnswerGenerator:
     """A grounded, structured answer from any LangChain chat model."""
 
@@ -65,15 +88,48 @@ class LangChainAnswerGenerator:
         self,
         llm: BaseChatModel,
         method: Literal["function_calling", "json_schema"] | None = None,
+        cache_system_prompt: bool = False,
     ):
-        prompt = ChatPromptTemplate.from_messages(
-            [("system", SYSTEM_PROMPT), ("human", "{question}")]
-        )
-        options = {"method": method} if method else {}
-        self._chain = prompt | llm.with_structured_output(GeneratedAnswer, **options)
+        options: dict[str, Any] = {"method": method} if method else {}
+        # include_raw keeps the provider's message, whose usage says whether
+        # the prompt cache was read.
+        self._llm = llm.with_structured_output(GeneratedAnswer, include_raw=True, **options)
+        self._cache_system_prompt = cache_system_prompt
 
     def generate(self, question: str, sections: list[SearchResult]) -> GeneratedAnswer:
-        return self._chain.invoke({"question": question, "sections": format_sections(sections)})
+        result = self._llm.invoke(build_messages(question, sections, self._cache_system_prompt))
+        log_usage(result.get("raw"))
+        if result.get("parsing_error") is not None:
+            raise result["parsing_error"]
+        answer = result.get("parsed")
+        if not isinstance(answer, GeneratedAnswer):
+            raise ValueError("The model returned no structured answer")
+        return answer
+
+
+def log_usage(raw: AIMessage | None) -> None:
+    """Logs the tokens of one answer, including what the prompt cache served."""
+    usage = getattr(raw, "usage_metadata", None)
+    if not usage:
+        return
+    details = usage.get("input_token_details") or {}
+    logger.info(
+        "tokens: %d in (%d from cache, %d written to cache), %d out",
+        usage.get("input_tokens", 0),
+        details.get("cache_read") or 0,
+        cache_writes(details),
+        usage.get("output_tokens", 0),
+    )
+
+
+CACHE_WRITE_KEYS = ("cache_creation", "ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")
+
+
+def cache_writes(details: dict) -> int:
+    """Tokens written to the cache. When the API breaks writes down by cache
+    lifetime, langchain-anthropic moves them from `cache_creation` (set to 0)
+    to one key per lifetime, so all three are added."""
+    return sum(details.get(key) or 0 for key in CACHE_WRITE_KEYS)
 
 
 def make_answer_generator(settings: Settings) -> LangChainAnswerGenerator:
@@ -102,8 +158,15 @@ def make_answer_generator(settings: Settings) -> LangChainAnswerGenerator:
             model_kwargs={"fallbacks": "default"},
         )
         # Claude Opus 5.5 rejects forced tool use, which "function_calling"
-        # relies on: use Claude's native structured outputs instead.
-        return LangChainAnswerGenerator(llm, method="json_schema")
+        # relies on: use Claude's native structured outputs instead. Claude
+        # caches a prompt only at an explicit breakpoint, which pays off only
+        # when the prompt repeats: in full_context mode. (OpenAI and Gemini
+        # cache a repeated prefix on their own.)
+        return LangChainAnswerGenerator(
+            llm,
+            method="json_schema",
+            cache_system_prompt=settings.retrieval_mode == "full_context",
+        )
 
     if provider == "openai":
         from langchain_openai import ChatOpenAI

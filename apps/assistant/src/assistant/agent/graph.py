@@ -6,6 +6,7 @@
       otherwise       -> retrieve
                            top score < threshold -> handoff_low_confidence
                            otherwise             -> generate
+                           (no threshold, in full_context mode: always generate)
                                                       not grounded -> handoff_not_grounded
                                                       grounded     -> respond
 
@@ -13,7 +14,6 @@ Every leaf node ends the run with a message for the patient. Handoffs carry
 a reason so the team can see why the assistant did not answer.
 """
 
-from collections.abc import Callable
 from enum import StrEnum
 from typing import TypedDict
 
@@ -21,6 +21,7 @@ from langgraph.graph import END, START, StateGraph
 
 from assistant.agent.generator import AnswerGenerator, GeneratedAnswer
 from assistant.agent.guardrails import asks_for_human, is_emergency
+from assistant.knowledge.retrieval import Retriever
 from assistant.knowledge.store import SearchResult
 
 EMERGENCY_MESSAGE = (
@@ -59,10 +60,11 @@ class AssistantState(TypedDict, total=False):
     sources: list[str]
 
 
-Retriever = Callable[[str], list[SearchResult]]
+def build_graph(retrieve: Retriever, generator: AnswerGenerator, score_threshold: float | None):
+    """`score_threshold` is the similarity below which the agent hands off
+    without calling the model. None skips that gate, for retrieval that does
+    not rank (full_context); the grounding gate still applies."""
 
-
-def build_graph(retrieve: Retriever, generator: AnswerGenerator, score_threshold: float):
     def guardrails(state: AssistantState) -> AssistantState:
         return {}
 
@@ -84,7 +86,9 @@ def build_graph(retrieve: Retriever, generator: AnswerGenerator, score_threshold
 
     def route_after_retrieve(state: AssistantState) -> str:
         sections = state["sections"]
-        if not sections or sections[0].score < score_threshold:
+        if not sections:
+            return "handoff_low_confidence"
+        if score_threshold is not None and sections[0].score < score_threshold:
             return "handoff_low_confidence"
         return "generate"
 
@@ -93,6 +97,8 @@ def build_graph(retrieve: Retriever, generator: AnswerGenerator, score_threshold
 
     def confident_sections(state: AssistantState) -> list[SearchResult]:
         # Only confident sections reach the model, so it cannot lean on noise.
+        if score_threshold is None:
+            return state["sections"]
         return [s for s in state["sections"] if s.score >= score_threshold]
 
     def generate(state: AssistantState) -> AssistantState:

@@ -196,6 +196,11 @@ sequenceDiagram
   OpenAI) for search, through LangChain. At startup it checks, without an API call, that the
   index was built with the current embedding model, since vectors from two models are not
   comparable.
+- A small knowledge base can skip the index: with `RETRIEVAL_MODE=full_context` every section
+  goes to the model, so Claude alone runs the assistant, without an embeddings vendor. The
+  prompt is the same for every question and is marked as a Claude prompt cache breakpoint;
+  the worker logs how many input tokens the cache served. The grounding gate is the same in
+  both modes, and the agent evaluation runs in both, so the choice is measured.
 - A LangGraph state machine applies deterministic emergency guardrails (SAMU 192) before any
   LLM call. It answers only when retrieval clears a calibrated threshold and the structured
   output cites sections that were actually retrieved. Otherwise it hands off and records the

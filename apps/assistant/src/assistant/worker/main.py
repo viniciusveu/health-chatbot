@@ -32,9 +32,7 @@ from assistant.agent.generator import make_answer_generator
 from assistant.agent.graph import HandoffReason, build_graph
 from assistant.config import Settings
 from assistant.db import open_pool
-from assistant.knowledge.embeddings import make_embedder
-from assistant.knowledge.ingest import warn_if_index_stale
-from assistant.knowledge.store import KnowledgeStore
+from assistant.knowledge.retrieval import Retrieval, open_retrieval
 from assistant.worker.contract import (
     ASSISTANT_QUEUE,
     MESSAGE_WORKER_QUEUE,
@@ -166,31 +164,38 @@ class Consumer:
 
 
 async def run(settings: Settings, stop: asyncio.Event) -> None:
-    embedder = make_embedder(settings)
-    # One pool for both stores: the question consumer and the dead-letter
-    # consumer may each hold a connection at the same time.
+    # One pool for the interactions and, in vector mode, the knowledge store:
+    # the question consumer and the dead-letter consumer may each hold a
+    # connection at the same time.
     pool = open_pool(settings.database_url, max_size=2)
-    connection = None
     try:
-        store = KnowledgeStore(pool, settings.embedding_dimensions)
         interactions = InteractionStore(pool)
         interactions.ensure_schema()
-        logger.info(
-            "answers: %s %s; embeddings: %s %s (%d dims); handoff below %.2f similarity",
-            settings.chat_provider,
-            settings.resolved_chat_model,
-            settings.embedding_provider,
-            embedder.model_name,
-            embedder.dimensions,
-            settings.handoff_score_threshold,
-        )
-        warn_if_index_stale(settings.knowledge_base_dir, store, embedder)
-        graph = build_graph(
-            retrieve=lambda q: store.search(embedder.embed_query(q), settings.retrieval_top_k),
-            generator=make_answer_generator(settings),
-            score_threshold=settings.handoff_score_threshold,
-        )
+        with open_retrieval(settings, pool) as retrieval:
+            await serve(settings, stop, retrieval, interactions)
+    finally:
+        # Safe even if an answer is still running in its thread: the pool
+        # closes a borrowed connection only when it is given back.
+        pool.close()
 
+
+async def serve(
+    settings: Settings, stop: asyncio.Event, retrieval: Retrieval, interactions: InteractionStore
+) -> None:
+    logger.info(
+        "answers: %s %s; sections: %s",
+        settings.chat_provider,
+        settings.resolved_chat_model,
+        retrieval.summary,
+    )
+    graph = build_graph(
+        retrieve=retrieval.retrieve,
+        generator=make_answer_generator(settings),
+        score_threshold=retrieval.score_threshold,
+    )
+
+    connection = None
+    try:
         connection = await aio_pika.connect_robust(settings.rabbitmq_url)
         channel = await connection.channel(on_return_raises=True)
         await channel.set_qos(prefetch_count=PREFETCH)
@@ -218,9 +223,6 @@ async def run(settings: Settings, stop: asyncio.Event) -> None:
     finally:
         if connection is not None:
             await connection.close()
-        # Safe even if an answer is still running in its thread: the pool
-        # closes a borrowed connection only when it is given back.
-        pool.close()
 
 
 async def _main() -> None:

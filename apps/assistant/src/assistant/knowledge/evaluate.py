@@ -20,6 +20,7 @@ from pathlib import Path
 from assistant.config import Settings
 from assistant.knowledge.embeddings import make_embedder
 from assistant.knowledge.ingest import warn_if_index_stale
+from assistant.knowledge.retrieval import open_retrieval
 from assistant.knowledge.store import KnowledgeStore, SearchResult
 
 
@@ -189,7 +190,12 @@ def format_report(report: EvalReport) -> str:
 
 def main() -> None:
     settings = Settings()
-    parser = argparse.ArgumentParser(description="Evaluate retrieval on the evaluation set.")
+    parser = argparse.ArgumentParser(
+        description=(
+            "Evaluate retrieval on the evaluation set. With RETRIEVAL_MODE=full_context "
+            "nothing is ranked, so only the agent is evaluated (--agent)."
+        )
+    )
     parser.add_argument(
         "--cases", type=Path, default=settings.knowledge_base_dir / "eval" / "questions.json"
     )
@@ -200,35 +206,41 @@ def main() -> None:
         help="also run the full LangGraph agent (calls the chat model) and check its routes",
     )
     args = parser.parse_args()
-
-    embedder = make_embedder(settings)
-    store = KnowledgeStore.connect(settings.database_url, settings.embedding_dimensions)
     cases = load_cases(args.cases)
-    try:
-        # Metrics from a stale index would calibrate the threshold on the wrong vectors.
-        warn_if_index_stale(settings.knowledge_base_dir, store, embedder)
-        report = evaluate(
-            cases,
-            lambda question: store.search(embedder.embed_query(question), limit=args.k),
-            args.k,
-        )
+
+    if settings.retrieval_mode == "full_context":
+        if not args.agent:
+            parser.error("RETRIEVAL_MODE=full_context ranks nothing: run with --agent")
+    else:
+        embedder = make_embedder(settings)
+        store = KnowledgeStore.connect(settings.database_url, settings.embedding_dimensions)
+        try:
+            # Metrics from a stale index would calibrate the threshold on the wrong vectors.
+            warn_if_index_stale(settings.knowledge_base_dir, store, embedder)
+            report = evaluate(
+                cases,
+                lambda question: store.search(embedder.embed_query(question), limit=args.k),
+                args.k,
+            )
+        finally:
+            store.close()
         print(format_report(report))
 
-        if args.agent:
-            # Imported here so retrieval-only runs do not need the chat model.
-            from assistant.agent.generator import make_answer_generator
-            from assistant.agent.graph import build_graph
+    if args.agent:
+        # Imported here so retrieval-only runs do not need the chat model.
+        from assistant.agent.generator import make_answer_generator
+        from assistant.agent.graph import build_graph
 
+        with open_retrieval(settings) as retrieval:
             graph = build_graph(
-                retrieve=lambda q: store.search(embedder.embed_query(q), settings.retrieval_top_k),
+                retrieve=retrieval.retrieve,
                 generator=make_answer_generator(settings),
-                score_threshold=settings.handoff_score_threshold,
+                score_threshold=retrieval.score_threshold,
             )
             agent_report = evaluate_agent(cases, lambda q: graph.invoke({"question": q}))
-            print()
-            print(format_agent_report(agent_report))
-    finally:
-        store.close()
+        print()
+        print(f"Sections: {retrieval.summary}")
+        print(format_agent_report(agent_report))
 
 
 if __name__ == "__main__":

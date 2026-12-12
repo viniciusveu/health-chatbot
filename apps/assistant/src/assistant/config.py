@@ -10,6 +10,10 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 ChatProvider = Literal["gemini", "anthropic", "openai"]
 EmbeddingProvider = Literal["gemini", "openai"]
 """Anthropic has no embeddings API."""
+RetrievalMode = Literal["vector", "full_context"]
+"""How the agent finds the sections it answers from. `vector` searches pgvector
+for the closest ones; `full_context` gives the model every section, with no
+embeddings at all (for a knowledge base that fits in the prompt)."""
 
 DEFAULT_CHAT_MODELS: dict[str, str] = {
     "gemini": "gemini-3.5-flash-lite",
@@ -57,6 +61,7 @@ class Settings(BaseSettings):
     chat_model: str | None = Field(
         default=None, alias="CHAT_MODEL", description="Unset: the provider's default."
     )
+    retrieval_mode: RetrievalMode = Field(default="vector", alias="RETRIEVAL_MODE")
     retrieval_top_k: int = Field(default=4, alias="RETRIEVAL_TOP_K")
     handoff_score_threshold: float = Field(
         default=0.6,
@@ -79,7 +84,7 @@ class Settings(BaseSettings):
             return None
         return value
 
-    @field_validator("chat_provider", "embedding_provider", mode="before")
+    @field_validator("chat_provider", "embedding_provider", "retrieval_mode", mode="before")
     @classmethod
     def _normalize_provider(cls, value: object, info: ValidationInfo) -> object:
         # Same leniency as LLM_PROVIDER in chatbot-core, which reads this .env too.
