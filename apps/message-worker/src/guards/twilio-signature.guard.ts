@@ -49,6 +49,12 @@ export class TwilioSignatureGuard implements CanActivate {
     const authToken =
       this.configService.getOrThrow<string>('TWILIO_AUTH_TOKEN');
     const url = this.resolvePublicUrl(context, request);
+    if (!url) {
+      this.logger.warn(
+        `Rejected webhook to ${request.path}: its public URL setting is not set`,
+      );
+      throw new ForbiddenException('Twilio webhook not configured');
+    }
 
     if (!validateRequest(authToken, signature, url, request.body ?? {})) {
       // Scheme and host help to spot a proxy mismatch; a query string can
@@ -63,23 +69,33 @@ export class TwilioSignatureGuard implements CanActivate {
   }
 
   /**
-   * Twilio signs the exact URL configured in its console. Behind a reverse
-   * proxy, load balancer or tunnel (ngrok) the URL the app sees is different,
-   * so TWILIO_WEBHOOK_URL (or the route's own setting, see TwilioSignedUrl)
-   * can pin the public URL explicitly.
+   * Twilio signs the exact URL configured in its console (or passed as a
+   * message's statusCallback). Behind a reverse proxy, load balancer or
+   * tunnel (ngrok) the URL the app sees is different, so TWILIO_WEBHOOK_URL
+   * can pin the public URL explicitly; without it, the URL is rebuilt from
+   * the request.
+   *
+   * A route that names its own setting (TwilioSignedUrl) has no fallback:
+   * Twilio only posts there when the setting is set, so with it unset the
+   * route accepts nothing. Twilio leaves the fragment (connection overrides
+   * such as #rc=3) out of the signature, and so does this.
    */
   private resolvePublicUrl(
     context: ExecutionContext,
     request: Request,
-  ): string {
-    const setting =
-      this.reflector.get<string | undefined>(
-        SIGNED_URL_SETTING,
-        context.getHandler(),
-      ) ?? 'TWILIO_WEBHOOK_URL';
-    const configuredUrl = this.configService.get<string>(setting);
+  ): string | undefined {
+    const routeSetting = this.reflector.get<string | undefined>(
+      SIGNED_URL_SETTING,
+      context.getHandler(),
+    );
+    const configuredUrl = this.configService.get<string>(
+      routeSetting ?? 'TWILIO_WEBHOOK_URL',
+    );
     if (configuredUrl) {
-      return configuredUrl;
+      return configuredUrl.split('#')[0];
+    }
+    if (routeSetting) {
+      return undefined;
     }
 
     return `${request.protocol}://${request.get('host')}${request.originalUrl}`;

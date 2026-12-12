@@ -130,7 +130,10 @@ sequenceDiagram
   read, undelivered, failed) is stored in `MessageDelivery`, normalized so that another
   provider only needs its own adapter. Callbacks can arrive out of order and more than once, so
   a status only replaces one that comes earlier in the lifecycle: a late `sent` never
-  overwrites `delivered`. Failed deliveries are logged as warnings with Twilio's error code.
+  overwrites `delivered`, and a receipt from the patient's phone (delivered, read) outranks a
+  failure reported before it. Twilio retries a callback that fails or times out (connection
+  overrides in the callback URL), and failed deliveries are logged as warnings with Twilio's
+  error code.
 - The assistant acks a question only after the broker confirms the reply (publisher confirms).
   If the model or the database fails, or a question waits in the queue past its TTL, the
   patient gets a handoff to a human (or the emergency message) instead of silence. Messages

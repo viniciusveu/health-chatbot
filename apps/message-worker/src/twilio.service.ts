@@ -26,6 +26,44 @@ const RETRYABLE_NETWORK_CODES = new Set([
   'EAI_AGAIN',
 ]);
 
+/**
+ * By default Twilio retries a callback only when it cannot connect, once.
+ * These connection overrides make it retry a status callback that times out
+ * or gets a 5xx (the database was down, the worker restarting) up to three
+ * times. Statuses are saved idempotently, so a repeat is harmless. Twilio
+ * leaves the fragment out of the signature.
+ * See https://www.twilio.com/docs/usage/webhooks/webhooks-connection-overrides
+ */
+const STATUS_CALLBACK_RETRIES = 'rc=3&rp=ct,rt,5xx';
+
+/**
+ * The statusCallback to pass on each send, from TWILIO_STATUS_CALLBACK_URL.
+ * Unset, as in local runs without a public URL, nothing is reported. A value
+ * that is not an absolute http(s) URL stops the worker at startup: Twilio
+ * would reject every send that carries it.
+ */
+export function statusCallbackFrom(
+  setting: string | undefined,
+): string | undefined {
+  if (!setting) {
+    return undefined;
+  }
+
+  let url: URL;
+  try {
+    url = new URL(setting);
+  } catch {
+    throw new Error('TWILIO_STATUS_CALLBACK_URL must be an absolute URL');
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    throw new Error('TWILIO_STATUS_CALLBACK_URL must be an http(s) URL');
+  }
+
+  return setting.includes('#')
+    ? setting
+    : `${setting}#${STATUS_CALLBACK_RETRIES}`;
+}
+
 export function isRetryableTwilioError(error: unknown): boolean {
   const { status, code } = (error ?? {}) as {
     status?: number;
@@ -43,6 +81,8 @@ export function isRetryableTwilioError(error: unknown): boolean {
 export class TwilioService {
   private readonly logger = new Logger(TwilioService.name);
   private readonly client: Twilio;
+  // Where Twilio reports the delivery status (POST /messages/status)
+  private readonly statusCallback: string | undefined;
 
   constructor(private readonly configService: ConfigService) {
     const accountSid =
@@ -50,16 +90,15 @@ export class TwilioService {
     const authToken =
       this.configService.getOrThrow<string>('TWILIO_AUTH_TOKEN');
     this.client = new Twilio(accountSid, authToken);
+    this.statusCallback = statusCallbackFrom(
+      this.configService.get<string>('TWILIO_STATUS_CALLBACK_URL'),
+    );
   }
 
   async sendWhatsappMessage(to: string, body: string): Promise<string> {
     const from =
       'whatsapp:' + this.configService.get<string>('TWILIO_PHONE_NUMBER');
-    // Where Twilio reports the delivery status (POST /messages/status).
-    // Unset, as in local runs without a public URL, nothing is reported.
-    const statusCallback = this.configService.get<string>(
-      'TWILIO_STATUS_CALLBACK_URL',
-    );
+    const statusCallback = this.statusCallback;
 
     const message = await retryWithBackoff(
       () =>

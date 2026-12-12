@@ -1,6 +1,10 @@
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { isRetryableTwilioError, TwilioService } from './twilio.service';
+import {
+  isRetryableTwilioError,
+  statusCallbackFrom,
+  TwilioService,
+} from './twilio.service';
 
 const ENV: Record<string, string> = {
   TWILIO_ACCOUNT_SID: 'AC00000000000000000000000000000000',
@@ -66,6 +70,37 @@ describe('isRetryableTwilioError', () => {
   });
 });
 
+describe('statusCallbackFrom', () => {
+  it('adds the connection overrides that make Twilio retry a failed callback', () => {
+    expect(
+      statusCallbackFrom('https://chatbot.example.com/messages/status'),
+    ).toBe('https://chatbot.example.com/messages/status#rc=3&rp=ct,rt,5xx');
+  });
+
+  it('keeps overrides already in the setting', () => {
+    expect(
+      statusCallbackFrom('https://chatbot.example.com/messages/status#rc=1'),
+    ).toBe('https://chatbot.example.com/messages/status#rc=1');
+  });
+
+  it('is undefined when the setting is empty', () => {
+    expect(statusCallbackFrom(undefined)).toBeUndefined();
+    expect(statusCallbackFrom('')).toBeUndefined();
+  });
+
+  it.each([
+    'chatbot.example.com/messages/status',
+    'ftp://chatbot.example.com/status',
+  ])(
+    'stops the worker at startup on %s, which Twilio would reject on every send',
+    (setting) => {
+      expect(() => statusCallbackFrom(setting)).toThrow(
+        /TWILIO_STATUS_CALLBACK_URL/,
+      );
+    },
+  );
+});
+
 describe('TwilioService.sendWhatsappMessage', () => {
   it('asks Twilio to report the delivery status when a callback URL is set', async () => {
     const { service, create } = buildService({
@@ -78,7 +113,8 @@ describe('TwilioService.sendWhatsappMessage', () => {
 
     expect(create).toHaveBeenCalledWith(
       expect.objectContaining({
-        statusCallback: 'https://chatbot.example.com/messages/status',
+        statusCallback:
+          'https://chatbot.example.com/messages/status#rc=3&rp=ct,rt,5xx',
       }),
     );
   });

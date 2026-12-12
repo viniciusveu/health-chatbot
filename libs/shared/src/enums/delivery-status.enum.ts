@@ -9,14 +9,16 @@ export enum DeliveryStatus {
 
 /**
  * The order statuses come in. Status callbacks can arrive out of order
- * (delivered before sent), so a status never replaces one of higher rank.
- * A message ends delivered, undelivered or failed, and only a delivered
- * one can be read.
+ * (delivered before sent) and more than once, so a status only replaces one
+ * of lower rank. A delivery or read receipt comes from the patient's phone,
+ * so it outranks a failure reported before it, and a failure never replaces
+ * a receipt. Ranks are stored with each row: a change here needs the rows
+ * updated too.
  */
 export const DELIVERY_STATUS_RANK: Record<DeliveryStatus, number> = {
   [DeliveryStatus.SENT]: 1,
-  [DeliveryStatus.DELIVERED]: 2,
   [DeliveryStatus.UNDELIVERED]: 2,
   [DeliveryStatus.FAILED]: 2,
-  [DeliveryStatus.READ]: 3,
+  [DeliveryStatus.DELIVERED]: 3,
+  [DeliveryStatus.READ]: 4,
 };

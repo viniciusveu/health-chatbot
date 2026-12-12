@@ -20,14 +20,15 @@ export class DeliveryStatusService {
    * Saves the status of message `sid`. Callbacks can arrive out of order,
    * so one older than the status already saved (sent after delivered) is
    * ignored. A message not delivered is logged by its id and error code,
-   * which carry no patient data.
+   * which carry no patient data, once: not again for a repeated callback,
+   * nor when a delivery receipt arrived first.
    */
   async record(
     sid: string,
     status: DeliveryStatus,
     errorCode?: string | null,
   ): Promise<void> {
-    await this.deliveries.record({
+    const saved = await this.deliveries.record({
       sid,
       status,
       rank: DELIVERY_STATUS_RANK[status],
@@ -35,8 +36,9 @@ export class DeliveryStatusService {
     });
 
     if (
-      status === DeliveryStatus.FAILED ||
-      status === DeliveryStatus.UNDELIVERED
+      saved &&
+      (status === DeliveryStatus.FAILED ||
+        status === DeliveryStatus.UNDELIVERED)
     ) {
       this.logger.warn(
         `Message ${sid} was not delivered (${status}${errorCode ? `, error ${errorCode}` : ''})`,

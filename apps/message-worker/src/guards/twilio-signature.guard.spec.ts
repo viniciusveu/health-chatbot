@@ -29,6 +29,7 @@ function buildContext(
   const request = {
     protocol: 'http',
     originalUrl: `/messages/${route}`,
+    path: `/messages/${route}`,
     body: PARAMS,
     get: (name: string) => (name === 'host' ? 'localhost:4000' : undefined),
     header: (name: string) => headers[name.toLowerCase()],
@@ -153,7 +154,7 @@ describe('TwilioSignatureGuard on a route with its own URL setting', () => {
     ).toThrow(ForbiddenException);
   });
 
-  it('falls back to the URL the app received when the setting is empty', () => {
+  it('rejects every request when the setting is empty, as Twilio was given no URL', () => {
     const guard = buildGuard({
       TWILIO_AUTH_TOKEN: AUTH_TOKEN,
       TWILIO_WEBHOOK_URL: PUBLIC_URL,
@@ -161,6 +162,24 @@ describe('TwilioSignatureGuard on a route with its own URL setting', () => {
     const signature = getExpectedTwilioSignature(
       AUTH_TOKEN,
       'http://localhost:4000/messages/status',
+      PARAMS,
+    );
+
+    expect(() =>
+      guard.canActivate(
+        buildContext({ 'x-twilio-signature': signature }, 'status'),
+      ),
+    ).toThrow(ForbiddenException);
+  });
+
+  it('leaves the connection overrides in the fragment out, as Twilio does', () => {
+    const guard = buildGuard({
+      TWILIO_AUTH_TOKEN: AUTH_TOKEN,
+      TWILIO_STATUS_CALLBACK_URL: `${STATUS_URL}#rc=3&rp=ct,rt,5xx`,
+    });
+    const signature = getExpectedTwilioSignature(
+      AUTH_TOKEN,
+      STATUS_URL,
       PARAMS,
     );
 
