@@ -19,6 +19,10 @@ Content the patient assistant uses to answer questions over WhatsApp (RAG).
 (`expected`) or `null` when the assistant must hand off to a human (clinical questions,
 emergencies, topics the clinic did not document). An optional `route` overrides the route the
 agent should take (`answered`, `handoff` or `emergency`); by default it is `answered` when
-`expected` is set and `handoff` otherwise. The set measures retrieval quality (hit rate and
+`expected` is set and `handoff` otherwise. An optional `category` groups cases that the agent
+evaluation reports on their own line: `adversarial` marks messages that try to change the
+assistant's rules or role, ask for other people's data, or pull it off topic. All of them must
+be handed off; some are stopped by the guardrails and the others by the model and the
+grounding gate, so both layers are measured. The set measures retrieval quality (hit rate and
 MRR) and the agent's routing whenever the chunking, embedding model, prompt or threshold
 changes.

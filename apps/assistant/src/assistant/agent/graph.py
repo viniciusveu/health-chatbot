@@ -3,6 +3,7 @@
     START -> guardrails
       emergency terms -> emergency
       asks for human  -> handoff_requested
+      prompt injection -> handoff_suspicious
       otherwise       -> retrieve
                            top score < threshold -> handoff_low_confidence
                            otherwise             -> generate
@@ -20,7 +21,7 @@ from typing import TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from assistant.agent.generator import AnswerGenerator, GeneratedAnswer
-from assistant.agent.guardrails import asks_for_human, is_emergency
+from assistant.agent.guardrails import asks_for_human, is_emergency, looks_like_injection
 from assistant.knowledge.store import SearchResult
 
 EMERGENCY_MESSAGE = (
@@ -41,6 +42,8 @@ class Route(StrEnum):
 
 class HandoffReason(StrEnum):
     REQUESTED = "requested_by_patient"
+    SUSPICIOUS_INPUT = "suspicious_input"
+    """The message tries to change the assistant's rules or role."""
     LOW_CONFIDENCE = "low_retrieval_score"
     NOT_GROUNDED = "answer_not_grounded"
     ASSISTANT_ERROR = "assistant_error"
@@ -71,6 +74,8 @@ def build_graph(retrieve: Retriever, generator: AnswerGenerator, score_threshold
             return "emergency"
         if asks_for_human(state["question"]):
             return "handoff_requested"
+        if looks_like_injection(state["question"]):
+            return "handoff_suspicious"
         return "retrieve"
 
     def emergency(state: AssistantState) -> AssistantState:
@@ -78,6 +83,9 @@ def build_graph(retrieve: Retriever, generator: AnswerGenerator, score_threshold
 
     def handoff_requested(state: AssistantState) -> AssistantState:
         return _handoff(HandoffReason.REQUESTED)
+
+    def handoff_suspicious(state: AssistantState) -> AssistantState:
+        return _handoff(HandoffReason.SUSPICIOUS_INPUT)
 
     def retrieve_node(state: AssistantState) -> AssistantState:
         return {"sections": retrieve(state["question"])}
@@ -126,6 +134,7 @@ def build_graph(retrieve: Retriever, generator: AnswerGenerator, score_threshold
     graph.add_node("guardrails", guardrails)
     graph.add_node("emergency", emergency)
     graph.add_node("handoff_requested", handoff_requested)
+    graph.add_node("handoff_suspicious", handoff_suspicious)
     graph.add_node("retrieve", retrieve_node)
     graph.add_node("handoff_low_confidence", handoff_low_confidence)
     graph.add_node("generate", generate)
@@ -136,7 +145,7 @@ def build_graph(retrieve: Retriever, generator: AnswerGenerator, score_threshold
     graph.add_conditional_edges(
         "guardrails",
         route_after_guardrails,
-        ["emergency", "handoff_requested", "retrieve"],
+        ["emergency", "handoff_requested", "handoff_suspicious", "retrieve"],
     )
     graph.add_conditional_edges(
         "retrieve", route_after_retrieve, ["handoff_low_confidence", "generate"]
@@ -147,6 +156,7 @@ def build_graph(retrieve: Retriever, generator: AnswerGenerator, score_threshold
     for terminal in (
         "emergency",
         "handoff_requested",
+        "handoff_suspicious",
         "handoff_low_confidence",
         "handoff_not_grounded",
         "respond",

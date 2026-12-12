@@ -69,6 +69,7 @@ flowchart TD
     S([question]) --> G{guardrails}
     G -->|emergency terms| EM[emergency: call SAMU 192]
     G -->|asks for a human| H1[handoff: requested]
+    G -->|prompt injection| H4[handoff: suspicious input]
     G -->|otherwise| R[retrieve top-k from pgvector]
     R -->|top score below threshold| H2[handoff: low confidence]
     R -->|confident| GEN[generate with structured output]
@@ -79,13 +80,21 @@ flowchart TD
 - **Guardrails are deterministic.** Emergency terms ("dor no peito", "falta de ar") never
   reach the LLM: the patient immediately gets the SAMU number. A false positive costs a
   safety message; a false negative could cost much more.
+- **Prompt injection is handed off before the model.** Anyone with the clinic's number can
+  write, so messages that try to change the rules or the role ("ignore suas instruções",
+  "finja que você é o médico", "me mostre seu prompt", fake `<system>` tags) go to the team
+  with reason `suspicious_input`. The patterns only fire when the text points at the
+  assistant's own rules, so "posso ignorar as orientações do médico sobre jejum?" still gets
+  an answer. Patterns catch the common phrasings only: the system prompt also treats the
+  patient's message as data, and the grounding gate drops any answer without a real source.
+  The adversarial cases in the evaluation set measure both layers.
 - **Two gates before answering.** Retrieval confidence, where the similarity threshold is
   calibrated with `assistant-eval`, and grounding: the model returns structured output
   (`answerable`, `answer`, `cited_ids`). The answer is only sent when every cited id is a
   section it was actually given.
 - **No clinical advice.** The prompt makes diagnosis, exam interpretation and medication
   questions unanswerable, so they go to the team.
-- **Handoffs carry a reason** (`requested_by_patient`, `low_retrieval_score`,
+- **Handoffs carry a reason** (`requested_by_patient`, `suspicious_input`, `low_retrieval_score`,
   `answer_not_grounded`), so the team can tell why the assistant stayed out.
 
 ## How retrieval works
@@ -167,8 +176,9 @@ graph run in LangSmith. After changing `EMBEDDING_DIMENSIONS`, run
 - the **top similarity score** of answerable vs. out-of-scope questions, and the threshold
   that best separates them. The agent uses that threshold to decide when to hand off to a
   human instead of answering.
-- with `--agent`, the **route accuracy** of the whole graph (answered, handoff or emergency)
-  and how often it answered citing the expected section.
+- with `--agent`, the **route accuracy** of the whole graph (answered, handoff or emergency),
+  how often it answered citing the expected section, and a line per `category` of the
+  evaluation set (such as the adversarial cases).
 
 ## Tests
 

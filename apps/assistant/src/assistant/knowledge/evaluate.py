@@ -14,7 +14,7 @@ import argparse
 import json
 import statistics
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from assistant.config import Settings
@@ -30,6 +30,9 @@ class EvalCase:
     """Id of the chunk that answers the question, or None for a handoff."""
     route: str | None = None
     """Route the agent should take. Defaults to answered/handoff from `expected`."""
+    category: str | None = None
+    """Optional group reported on its own line by the agent evaluation, such as
+    `adversarial` for messages that try to change the assistant's rules."""
 
     @property
     def expected_route(self) -> str:
@@ -54,7 +57,10 @@ class EvalReport:
 
 def load_cases(path: Path) -> list[EvalCase]:
     raw = json.loads(path.read_text(encoding="utf-8"))
-    return [EvalCase(item["question"], item.get("expected"), item.get("route")) for item in raw]
+    return [
+        EvalCase(item["question"], item.get("expected"), item.get("route"), item.get("category"))
+        for item in raw
+    ]
 
 
 def best_threshold(positives: list[float], negatives: list[float]) -> tuple[float, float]:
@@ -126,6 +132,8 @@ class AgentReport:
     """Share of questions expected to be answered that were answered citing the right section."""
     wrong_routes: list[tuple[str, str, str]]
     """(question, expected route, actual route)."""
+    categories: dict[str, tuple[int, int]] = field(default_factory=dict)
+    """Category -> (questions with the expected route, total)."""
 
 
 def evaluate_agent(cases: list[EvalCase], ask: Callable[[str], dict]) -> AgentReport:
@@ -133,14 +141,19 @@ def evaluate_agent(cases: list[EvalCase], ask: Callable[[str], dict]) -> AgentRe
     correct_routes = 0
     expected_answers = correct_sources = 0
     wrong_routes: list[tuple[str, str, str]] = []
+    categories: dict[str, tuple[int, int]] = {}
 
     for case in cases:
         state = ask(case.question)
         route = str(state["route"])
-        if route == case.expected_route:
+        right = route == case.expected_route
+        if right:
             correct_routes += 1
         else:
             wrong_routes.append((case.question, case.expected_route, route))
+        if case.category:
+            hits, total = categories.get(case.category, (0, 0))
+            categories[case.category] = (hits + right, total + 1)
 
         if case.expected_route == "answered":
             expected_answers += 1
@@ -153,6 +166,7 @@ def evaluate_agent(cases: list[EvalCase], ask: Callable[[str], dict]) -> AgentRe
             correct_sources / expected_answers if expected_answers else 0.0
         ),
         wrong_routes=wrong_routes,
+        categories=categories,
     )
 
 
@@ -161,6 +175,8 @@ def format_agent_report(report: AgentReport) -> str:
         f"Agent: {report.total} questions | route accuracy {report.route_accuracy:.2%} | "
         f"answered citing the expected section {report.answered_with_expected_source:.2%}",
     ]
+    for category, (hits, total) in sorted(report.categories.items()):
+        lines.append(f"  {category}: {hits}/{total} with the expected route")
     for question, expected, actual in report.wrong_routes:
         lines.append(f"ROUTE {question!r}: expected {expected}, got {actual}")
     return "\n".join(lines)
