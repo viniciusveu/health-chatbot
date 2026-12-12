@@ -128,14 +128,21 @@ export class LoggingService {
   /**
    * Claims the WhatsApp message of an event for sending. Any status before
    * sending qualifies (the message can come from an event, a reply or the
-   * assistant), so only a second copy loses. A copy that takes over an
+   * assistant), so only a second copy loses, and so does a message that was
+   * skipped as no longer applying: it is `done`. A copy that takes over an
    * expired lease sends again: the patient may get the message twice if the
    * consumer died after Twilio accepted it, which beats never getting it.
    */
   async claimSend(id: number): Promise<Claim> {
     return this.loggingRepository.claim(
       id,
-      { notIn: [LogStatus.MESSAGE_SENDING, LogStatus.MESSAGE_SENT] },
+      {
+        notIn: [
+          LogStatus.MESSAGE_SENDING,
+          LogStatus.MESSAGE_SENT,
+          LogStatus.EVENT_SKIPPED,
+        ],
+      },
       LogStatus.MESSAGE_SENDING,
       CLAIM_LEASE_MS,
     );

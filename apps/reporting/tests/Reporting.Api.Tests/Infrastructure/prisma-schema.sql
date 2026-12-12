@@ -162,6 +162,7 @@ CREATE TABLE "OutgoingMessage" (
     "event_id" INTEGER NOT NULL,
     "contact" TEXT NOT NULL,
     "body" TEXT NOT NULL,
+    "from_event" BOOLEAN NOT NULL DEFAULT false,
     "trace_context" JSONB,
     "created_at" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 

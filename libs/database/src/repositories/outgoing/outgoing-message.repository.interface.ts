@@ -11,8 +11,8 @@ export interface OutgoingMessageInput {
 
 /**
  * What queueing a message did: `queued`; `duplicate` when it was already
- * waiting; `done` when its row was already sent; `missing` when there is no
- * MessageLog row for it.
+ * waiting; `done` when its row was already sent, or skipped as no longer
+ * applying; `missing` when there is no MessageLog row for it.
  */
 export type EnqueueOutcome = 'queued' | 'duplicate' | 'done' | 'missing';
 
@@ -22,8 +22,13 @@ export interface MessageToSend {
   contact: string;
   body: string;
   traceContext: Record<string, string> | null;
-  /** When it was queued */
-  createdAt: Date;
+  /**
+   * How long it has been queued, from the database's clock (a timestamptz
+   * read through the driver adapter is off by the session's UTC offset)
+   */
+  waitedMs: number;
+  /** Whether an event caused it (see OutgoingMessage.fromEvent) */
+  fromEvent: boolean;
   /** Its MessageLog row's status, context and appointment */
   status: string;
   contextType: string | null;
@@ -33,7 +38,11 @@ export interface MessageToSend {
 
 /** When a patient's next message may go (see SendGate) */
 export interface SendOrderPolicy {
-  /** The longest a message waits for those before it */
+  /**
+   * The longest a message waits for an earlier row of the patient, counted
+   * from when it was queued, and for the previous message's delivery,
+   * counted from when that one was sent
+   */
   maxWaitMs: number;
   /** How far back a patient's unfinished rows still hold a message */
   lookbackMs: number;
@@ -47,7 +56,7 @@ export interface OutgoingMessageRepositoryInterface {
   /**
    * The messages that may go now: per patient, the oldest one queued, when
    * the patient has no earlier message on its way and the previous one sent
-   * was delivered, or once the policy's limit has passed. Oldest first, at
+   * was delivered, each wait up to the policy's limit. Oldest first, at
    * most `limit`, leaving out `exclude` (the ones this worker is sending).
    */
   nextToSend(

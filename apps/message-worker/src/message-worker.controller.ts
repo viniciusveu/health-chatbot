@@ -82,7 +82,9 @@ export class MessageWorkerController {
         ack(context);
         return;
       case 'done':
-        this.logger.warn(`Event ${eventId} was already sent, copy skipped`);
+        this.logger.warn(
+          `Event ${eventId} was already sent or skipped, copy dropped`,
+        );
         ack(context);
         return;
       case 'missing':

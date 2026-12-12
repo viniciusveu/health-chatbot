@@ -23,7 +23,7 @@ import {
 import { SEND_GATE, SendGate } from './send-gate';
 
 const log = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
-const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
 const error = jest
   .spyOn(Logger.prototype, 'error')
   .mockImplementation(() => {});
@@ -37,7 +37,8 @@ function due(change: Partial<MessageToSend> = {}): MessageToSend {
     contact: '+5511999999999',
     body: 'Olá! Confirma sua consulta?',
     traceContext: null,
-    createdAt: new Date(),
+    waitedMs: 0,
+    fromEvent: true,
     status: LogStatus.EVENT_PROCESSED,
     contextType: ContextOptions.CONFIRM_APPOINTMENT,
     appointmentId: 7,
@@ -296,7 +297,7 @@ describe('SendGate', () => {
         status_changed_at: new Date(received.getTime() + 1_000),
       });
       outgoing.nextToSend.mockResolvedValue([
-        due({ status: LogStatus.MESSAGE_PROCESSED }),
+        due({ fromEvent: false, status: LogStatus.MESSAGE_PROCESSED }),
       ]);
 
       await pass(buildGate());
@@ -336,17 +337,32 @@ describe('SendGate', () => {
       );
     });
 
-    it('warns when a message went only because its wait ran out', async () => {
+    it('logs how long a message waited for the earlier ones', async () => {
+      outgoing.nextToSend.mockResolvedValue([due({ waitedMs: 7_073 })]);
+
+      await pass(buildGate());
+
+      expect(log).toHaveBeenCalledWith(
+        "Event 10 waited 7073 ms for the patient's earlier messages",
+      );
+    });
+
+    it("checks an event's message again when a send taken over finds the row mid-send", async () => {
+      // The worker that claimed it died, maybe before its check finished.
+      appointments.getAppointmentById.mockResolvedValue({
+        id: 7,
+        status: AppointmentStatus.CANCELLED,
+        date_time: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        status_changed_at: new Date(received.getTime() + 60_000),
+      });
       outgoing.nextToSend.mockResolvedValue([
-        due({ createdAt: new Date(Date.now() - 31_000) }),
+        due({ status: LogStatus.MESSAGE_SENDING }),
       ]);
 
       await pass(buildGate());
 
-      expect(warn).toHaveBeenCalledWith(
-        expect.stringContaining('Event 10 waited the 30000 ms limit'),
-      );
-      expect(messageWorkerService.sendMessage).toHaveBeenCalledTimes(1);
+      expect(loggingService.eventSkipped).toHaveBeenCalledWith(10);
+      expect(messageWorkerService.sendMessage).not.toHaveBeenCalled();
     });
   });
 
@@ -399,7 +415,7 @@ describe('SendGate', () => {
       outgoing.nextToSend.mockResolvedValue([
         due({
           traceContext: { traceparent },
-          createdAt: new Date(Date.now() - 2_000),
+          waitedMs: 2_000,
         }),
       ]);
 
@@ -410,9 +426,7 @@ describe('SendGate', () => {
       expect(span.spanContext().traceId).toBe(queuedIn.traceId);
       expect(span.parentSpanContext?.spanId).toBe(queuedIn.spanId);
       expect(span.attributes['chatbot.event.id']).toBe(10);
-      expect(span.attributes['chatbot.send.waited_ms']).toBeGreaterThanOrEqual(
-        2_000,
-      );
+      expect(span.attributes['chatbot.send.waited_ms']).toBe(2_000);
       // The Twilio call and the SQL are children of it.
       expect(activeDuringSend).toBe(span.spanContext().spanId);
     });

@@ -196,6 +196,11 @@ model OutgoingMessage {
   /// The patient's WhatsApp number in E.164: the order holds per number
   contact      String
   body         String
+  /// Whether an event caused it, rather than a patient's message: then it
+  /// is checked against the appointment again right before it goes. Read
+  /// from the row's status when queued; once the send is claimed, the
+  /// status no longer tells.
+  fromEvent    Boolean    @default(false) @map("from_event")
   /// W3C trace context of the consumer that queued it: the send continues
   /// the trace of the event that caused it
   traceContext Json?      @map("trace_context")

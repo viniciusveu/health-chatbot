@@ -17,7 +17,7 @@ import type {
   SendOrderPolicy,
 } from '@app/database';
 import { LoggingService } from '@app/logging';
-import { ContextOptions, LogStatus } from '@app/shared/enums';
+import { ContextOptions } from '@app/shared/enums';
 import {
   describeError,
   parseNonNegativeNumber,
@@ -59,11 +59,13 @@ export const SEND_GATE = {
  * - no earlier event or message of the patient may still lead to a
  *   WhatsApp (chatbot-core is still writing it, say), and
  * - the previous message sent to the patient was delivered (or failed),
- *   as Twilio's status callbacks report it,
+ *   as Twilio's status callbacks report it.
  *
- * or once it has waited SEND_ORDER_MAX_WAIT_MS (30 s by default): a phone
- * that is off confirms nothing until it is back, and only that patient
- * waits. Different patients never wait for each other.
+ * Each wait ends after SEND_ORDER_MAX_WAIT_MS (30 s by default): counted
+ * from when the message was queued for the first, and from the previous
+ * send for the second. A phone that is off confirms nothing until it is
+ * back, and only that patient waits. Different patients never wait for
+ * each other.
  *
  * Without TWILIO_STATUS_CALLBACK_URL nothing reports deliveries, so the
  * gate only keeps the order in which messages are handed to Twilio.
@@ -194,7 +196,7 @@ export class SendGate implements OnApplicationBootstrap, OnModuleDestroy {
    * is claimed again once the lease runs out.
    */
   private async send(message: MessageToSend): Promise<boolean> {
-    const waitedMs = Date.now() - new Date(message.createdAt).getTime();
+    const { waitedMs } = message;
     const parent = contextFromHeaders(message.traceContext);
     const span = tracer().startSpan(
       'send whatsapp',
@@ -234,7 +236,9 @@ export class SendGate implements OnApplicationBootstrap, OnModuleDestroy {
         // Another worker is sending it, or died doing so: its lease runs out.
         return false;
       case 'done':
-        this.logger.warn(`Event ${eventId} was already sent, taken off`);
+        this.logger.warn(
+          `Event ${eventId} was already sent or skipped, taken off`,
+        );
         await this.outgoing.remove(eventId);
         return true;
       case 'missing':
@@ -242,11 +246,7 @@ export class SendGate implements OnApplicationBootstrap, OnModuleDestroy {
         return true;
     }
 
-    if (waitedMs >= this.policy.maxWaitMs) {
-      this.logger.warn(
-        `Event ${eventId} waited the ${this.policy.maxWaitMs} ms limit for the patient's earlier messages; sent without them`,
-      );
-    } else if (waitedMs >= 1_000) {
+    if (waitedMs >= 1_000) {
       this.logger.log(
         `Event ${eventId} waited ${waitedMs} ms for the patient's earlier messages`,
       );
@@ -271,17 +271,16 @@ export class SendGate implements OnApplicationBootstrap, OnModuleDestroy {
 
   /**
    * Whether an event's message no longer applies, checked again right before
-   * it goes: it may have waited, or come back from the dead-letter queue
-   * hours late. Only for messages that events caused; a reply to the
-   * patient always goes. The row's status was read before the claim, so
-   * a send taken over from a worker that died is not checked again: that
-   * worker checked it moments before.
+   * it goes, each time it is claimed: it may have waited, come back from the
+   * dead-letter queue hours late, or be retried after a check that failed.
+   * Only for messages that events caused; a reply to the patient always
+   * goes.
    */
   private async staleReason(
     message: MessageToSend,
   ): Promise<string | undefined> {
     if (
-      message.status !== LogStatus.EVENT_PROCESSED ||
+      !message.fromEvent ||
       !message.contextType ||
       message.appointmentId == null
     ) {

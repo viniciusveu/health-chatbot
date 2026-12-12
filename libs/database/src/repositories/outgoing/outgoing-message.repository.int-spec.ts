@@ -98,6 +98,11 @@ describe('OutgoingMessageRepositoryPrisma (Postgres)', () => {
       await expect(queue.enqueue({ ...message, eventId: sent })).resolves.toBe(
         'done',
       );
+      // A copy of a message the gate skipped as no longer applying
+      const skipped = await row(ANA, LogStatus.EVENT_SKIPPED);
+      await expect(
+        queue.enqueue({ ...message, eventId: skipped }),
+      ).resolves.toBe('done');
       await expect(
         queue.enqueue({ ...message, eventId: 999_999 }),
       ).resolves.toBe('missing');
@@ -121,9 +126,17 @@ describe('OutgoingMessageRepositoryPrisma (Postgres)', () => {
         contact: ANA,
         body: 'Olá',
         traceContext,
+        fromEvent: true,
         status: LogStatus.EVENT_PROCESSED,
       });
-      expect(message.createdAt).toBeInstanceOf(Date);
+    });
+
+    it('marks whether an event caused the message, for the gate to check it again', async () => {
+      const reply = await row(ANA, LogStatus.MESSAGE_PROCESSED);
+      await queue.enqueue({ eventId: reply, contact: ANA, body: 'Confirmada' });
+
+      const [message] = await queue.nextToSend(20, policy, []);
+      expect(message).toMatchObject({ eventId: reply, fromEvent: false });
     });
   });
 
@@ -260,30 +273,44 @@ describe('OutgoingMessageRepositoryPrisma (Postgres)', () => {
       await expect(next()).resolves.toEqual([id]);
     });
 
-    it('lets a message go once it has waited the limit, whatever it waits for', async () => {
+    it('stops waiting for an earlier row once the message has waited the limit', async () => {
       await row(ANA, LogStatus.EVENT_PROCESSING);
       const id = await queued(ANA);
       await prisma.$executeRaw`
         UPDATE "OutgoingMessage" SET created_at = now() - interval '31 seconds'
         WHERE event_id = ${id}`;
 
-      await expect(next()).resolves.toEqual([id]);
+      const [message] = await queue.nextToSend(20, policy, []);
+      expect(message.eventId).toBe(id);
+      // From the database's clock, whatever the session's time zone
+      expect(message.waitedMs).toBeGreaterThanOrEqual(31_000);
+      expect(message.waitedMs).toBeLessThan(40_000);
     });
 
-    it('offers at once a message whose row was already sent, to take it off', async () => {
-      await row(ANA, LogStatus.EVENT_PROCESSING);
-      const id = await queued(ANA);
-      await prisma.messageLog.update({
-        where: { id },
-        data: {
-          status: LogStatus.MESSAGE_SENT,
-          sid: 'SM2',
-          sentAt: new Date(),
-        },
+    it('still waits for the previous delivery after waiting the limit behind it', async () => {
+      // Queued long ago behind a slow message, which was sent just now
+      await row(ANA, LogStatus.MESSAGE_SENT, {
+        sid: 'SM1',
+        sentAt: secondsAgo(1),
       });
+      const id = await queued(ANA);
+      await prisma.$executeRaw`
+        UPDATE "OutgoingMessage" SET created_at = now() - interval '45 seconds'
+        WHERE event_id = ${id}`;
 
-      await expect(next()).resolves.toEqual([id]);
+      await expect(next()).resolves.toEqual([]);
     });
+
+    it.each([LogStatus.MESSAGE_SENT, LogStatus.EVENT_SKIPPED])(
+      'offers at once a message whose row is already %s, to take it off',
+      async (status) => {
+        await row(ANA, LogStatus.EVENT_PROCESSING);
+        const id = await queued(ANA);
+        await prisma.messageLog.update({ where: { id }, data: { status } });
+
+        await expect(next()).resolves.toEqual([id]);
+      },
+    );
 
     it('leaves out the messages the worker is sending, and the oldest go first', async () => {
       const ana = await queued(ANA);

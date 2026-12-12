@@ -159,7 +159,7 @@ describe('LoggingService', () => {
   });
 
   describe('claimSend', () => {
-    it('claims a send from any status before sending, with a lease', async () => {
+    it('claims a send from any status before sending but a skip, with a lease', async () => {
       (mockLoggingRepository.claim as jest.Mock).mockResolvedValue({
         outcome: 'done',
       });
@@ -167,7 +167,13 @@ describe('LoggingService', () => {
       await expect(service.claimSend(9)).resolves.toEqual({ outcome: 'done' });
       expect(mockLoggingRepository.claim).toHaveBeenCalledWith(
         9,
-        { notIn: [LogStatus.MESSAGE_SENDING, LogStatus.MESSAGE_SENT] },
+        {
+          notIn: [
+            LogStatus.MESSAGE_SENDING,
+            LogStatus.MESSAGE_SENT,
+            LogStatus.EVENT_SKIPPED,
+          ],
+        },
         LogStatus.MESSAGE_SENDING,
         CLAIM_LEASE_MS,
       );

@@ -138,9 +138,10 @@ sequenceDiagram
   together in order. So the order is restored at the last step. The message-worker queues each
   message in `OutgoingMessage` and acks it, and a send gate sends, per patient, the oldest one
   queued once no earlier event or message of the patient may still lead to a WhatsApp, and the
-  previous one sent was delivered (as Twilio's status callbacks report it). A message waits at
-  most `SEND_ORDER_MAX_WAIT_MS` (30 s): a phone that is off confirms nothing until it is back,
-  and only that patient waits. Different patients never wait for each other. Several workers
+  previous one sent was delivered (as Twilio's status callbacks report it). Each wait has a
+  limit, `SEND_ORDER_MAX_WAIT_MS` (30 s): from when the message was queued for an earlier event,
+  and from the previous send for its delivery. A phone that is off confirms nothing until it is
+  back, and only that patient waits. Different patients never wait for each other. Several workers
   can run the gate, since each send is claimed on its `MessageLog` row. Postgres does not allow
   `FOR UPDATE` with `DISTINCT ON`, so the gate picks each patient's oldest message with
   `DISTINCT ON` and relies on that claim instead. Its queries are tested against a real
@@ -319,11 +320,15 @@ docs/               integration guides
   queues keep a 120 s TTL, and RabbitMQ keeps a message's expiry when it delivers it again, so
   a consumer that dies after a handler ran for over two minutes leaves an expired message. A
   longer TTL needs the queues recreated.
-- **Order per patient has a time limit.** A message that waited `SEND_ORDER_MAX_WAIT_MS` goes
-  even if the previous one was not delivered, and an unfinished row of the patient (a question
-  the assistant parked for an operator, say) holds later messages only for 5 minutes after it
-  was received. Without `TWILIO_STATUS_CALLBACK_URL` nothing reports deliveries, so the gate
-  only keeps the order in which messages are handed to Twilio.
+- **Order per patient has time limits.** A message goes once the previous one was sent
+  `SEND_ORDER_MAX_WAIT_MS` ago, delivered or not, and an unfinished row of the patient (one
+  whose message was dead-lettered, say) holds later messages only for 5 minutes after it was
+  received, so a late event replayed after that is not ordered against newer ones. Without
+  `TWILIO_STATUS_CALLBACK_URL` nothing reports deliveries, so the gate only keeps the order in
+  which messages are handed to Twilio. Patients are told apart by their WhatsApp number in
+  E.164, built from `Patient.phone` with +55; a number WhatsApp reports in another form (an
+  old one without the ninth digit, say) is another key, and the conversation state has the
+  same limit.
 - **The Python assistant is not traced yet.** A question it answers ends the trace of the
   message that asked it, and its reply starts a new one in message-worker.
 - **Conversation state** is derived from the last outbound message. A dedicated conversation
