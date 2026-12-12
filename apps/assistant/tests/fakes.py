@@ -52,10 +52,13 @@ class InMemoryStore:
 class InMemoryInteractions:
     """Implements InteractionRepository, with switches to simulate a database outage."""
 
-    def __init__(self):
+    def __init__(self, turns=None):
         self.rows: dict[int, object] = {}
+        self.turns = list(turns or [])
+        self.turn_requests: list[tuple] = []
         self.fail_exists = False
         self.fail_record = False
+        self.fail_turns = False
 
     def exists(self, event_id: int) -> bool:
         if self.fail_exists:
@@ -66,6 +69,12 @@ class InMemoryInteractions:
         if self.fail_record:
             raise RuntimeError("database unavailable")
         self.rows.setdefault(interaction.event_id, interaction)
+
+    def recent_turns(self, event_id: int, limit: int, window) -> list:
+        self.turn_requests.append((event_id, limit, window))
+        if self.fail_turns:
+            raise RuntimeError("database unavailable")
+        return self.turns[-limit:]
 
 
 class RecordingPublisher:

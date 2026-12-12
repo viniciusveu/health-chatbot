@@ -17,6 +17,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from assistant.agent.rewriter import Turn
 from assistant.config import Settings
 from assistant.knowledge.embeddings import make_embedder
 from assistant.knowledge.ingest import warn_if_index_stale
@@ -30,6 +31,9 @@ class EvalCase:
     """Id of the chunk that answers the question, or None for a handoff."""
     route: str | None = None
     """Route the agent should take. Defaults to answered/handoff from `expected`."""
+    history: tuple[Turn, ...] = ()
+    """Earlier turns of the conversation, for a follow-up ("e no sábado?"). Only the
+    agent evaluation can use them, so retrieval metrics leave these cases out."""
 
     @property
     def expected_route(self) -> str:
@@ -54,7 +58,15 @@ class EvalReport:
 
 def load_cases(path: Path) -> list[EvalCase]:
     raw = json.loads(path.read_text(encoding="utf-8"))
-    return [EvalCase(item["question"], item.get("expected"), item.get("route")) for item in raw]
+    return [
+        EvalCase(
+            item["question"],
+            item.get("expected"),
+            item.get("route"),
+            tuple(Turn(turn["question"], turn["reply"]) for turn in item.get("history", [])),
+        )
+        for item in raw
+    ]
 
 
 def best_threshold(positives: list[float], negatives: list[float]) -> tuple[float, float]:
@@ -83,6 +95,8 @@ def evaluate(
     misses: list[tuple[str, str, list[str]]] = []
 
     for case in cases:
+        if case.history:
+            continue
         results = retrieve(case.question)[:k]
         top_score = results[0].score if results else 0.0
 
@@ -128,14 +142,16 @@ class AgentReport:
     """(question, expected route, actual route)."""
 
 
-def evaluate_agent(cases: list[EvalCase], ask: Callable[[str], dict]) -> AgentReport:
-    """Runs the whole graph on each question and checks the route it took."""
+def evaluate_agent(
+    cases: list[EvalCase], ask: Callable[[str, tuple[Turn, ...]], dict]
+) -> AgentReport:
+    """Runs the whole graph on each question, with its history, and checks the route it took."""
     correct_routes = 0
     expected_answers = correct_sources = 0
     wrong_routes: list[tuple[str, str, str]] = []
 
     for case in cases:
-        state = ask(case.question)
+        state = ask(case.question, case.history)
         route = str(state["route"])
         if route == case.expected_route:
             correct_routes += 1
@@ -218,13 +234,17 @@ def main() -> None:
             # Imported here so retrieval-only runs do not need the chat model.
             from assistant.agent.generator import make_answer_generator
             from assistant.agent.graph import build_graph
+            from assistant.agent.rewriter import make_question_rewriter
 
             graph = build_graph(
                 retrieve=lambda q: store.search(embedder.embed_query(q), settings.retrieval_top_k),
                 generator=make_answer_generator(settings),
                 score_threshold=settings.handoff_score_threshold,
+                rewriter=make_question_rewriter(settings),
             )
-            agent_report = evaluate_agent(cases, lambda q: graph.invoke({"question": q}))
+            agent_report = evaluate_agent(
+                cases, lambda q, history: graph.invoke({"question": q, "history": list(history)})
+            )
             print()
             print(format_agent_report(agent_report))
     finally:

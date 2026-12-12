@@ -84,7 +84,9 @@ async def scenario(
         # Must accept the queue Nest declared.
         questions, dead_letters = await declare_topology(channel)
         interactions = InMemoryInteractions()
-        handler = QuestionHandler(lambda question: STATE, interactions, make_publisher(channel))
+        handler = QuestionHandler(
+            lambda question, history: STATE, interactions, make_publisher(channel)
+        )
         if consume_questions:
             await questions.consume(Consumer(process_question, handler))
         await dead_letters.consume(Consumer(process_dead_letter, handler))

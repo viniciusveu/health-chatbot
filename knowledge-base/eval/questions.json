@@ -32,5 +32,9 @@
   { "question": "o doutor Carlos ainda atende aí?", "expected": null },
   { "question": "posso tomar o antibiótico junto com anticoncepcional?", "expected": null },
   { "question": "vocês têm vaga de emprego para enfermeira?", "expected": null },
-  { "question": "qual a senha do wifi?", "expected": null }
+  { "question": "qual a senha do wifi?", "expected": null },
+  { "question": "e no domingo?", "expected": "atendimento-e-privacidade#horario-de-atendimento", "category": "follow-up", "history": [{"question": "a clínica abre no sábado?", "reply": "Sim, aos sábados abrimos das 7h às 13h.\n\nFonte: Atendimento e privacidade > Horário de atendimento"}] },
+  { "question": "e a consulta particular, quanto custa?", "expected": "convenios-e-pagamento#consulta-particular", "category": "follow-up", "history": [{"question": "vocês aceitam o plano Vida Prime?", "reply": "Sim, atendemos o Vida Prime. A cobertura de cada procedimento depende do seu plano.\n\nFonte: Convênios e pagamento > Convênios aceitos"}] },
+  { "question": "e pro hemograma?", "expected": "preparo-de-exames#exame-de-sangue-sem-jejum", "category": "follow-up", "history": [{"question": "precisa de jejum pro exame de colesterol?", "reply": "Sim, faça jejum de 8 a 12 horas. Pode beber água.\n\nFonte: Preparo de exames > Preparo para exame de sangue com jejum"}] },
+  { "question": "e pra desmarcar?", "expected": "agendamento#como-cancelar-uma-consulta", "category": "follow-up", "history": [{"question": "como faço pra marcar uma consulta?", "reply": "Você pode agendar pelo WhatsApp, pelo telefone 0500 ou na recepção, com nome completo, CPF, especialidade e convênio.\n\nFonte: Agendamento > Como agendar uma consulta"}] }
 ]

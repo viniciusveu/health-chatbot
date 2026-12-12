@@ -77,22 +77,40 @@ class LangChainAnswerGenerator:
 
 
 def make_answer_generator(settings: Settings) -> LangChainAnswerGenerator:
-    """Builds the generator for CHAT_PROVIDER. Provider packages are imported
-    here, so an unused provider costs nothing at startup."""
+    llm = make_chat_model(settings)
+    if settings.chat_provider == "anthropic":
+        # Claude Opus 5.5 rejects forced tool use, which "function_calling"
+        # relies on: use Claude's native structured outputs instead.
+        return LangChainAnswerGenerator(llm, method="json_schema")
+    if settings.chat_provider == "openai":
+        return LangChainAnswerGenerator(llm, method="json_schema")
+    return LangChainAnswerGenerator(llm)
+
+
+def make_chat_model(
+    settings: Settings,
+    *,
+    timeout: float = REQUEST_TIMEOUT_SECONDS,
+    max_retries: int = MAX_RETRIES,
+    max_tokens: int = 16_000,
+) -> BaseChatModel:
+    """The chat model for CHAT_PROVIDER, shared by the answer generator and the
+    question rewriter, which asks for a shorter budget. Provider packages are
+    imported here, so an unused provider costs nothing at startup."""
     provider = settings.chat_provider
     model = settings.resolved_chat_model
 
     if provider == "anthropic":
         from langchain_anthropic import ChatAnthropic
 
-        llm = ChatAnthropic(
+        return ChatAnthropic(
             model=model,
             api_key=require_key(
                 settings.anthropic_api_key, "ANTHROPIC_API_KEY", "CHAT_PROVIDER", provider
             ),
-            max_tokens=16_000,
-            timeout=REQUEST_TIMEOUT_SECONDS,
-            max_retries=MAX_RETRIES,
+            max_tokens=max_tokens,
+            timeout=timeout,
+            max_retries=max_retries,
             effort=REASONING_EFFORT,
             # If a safety classifier declines, the API retries on a fallback
             # model inside the same call. Without streaming, the response
@@ -101,14 +119,11 @@ def make_answer_generator(settings: Settings) -> LangChainAnswerGenerator:
             betas=["server-side-fallback-2026-07-01"],
             model_kwargs={"fallbacks": "default"},
         )
-        # Claude Opus 5.5 rejects forced tool use, which "function_calling"
-        # relies on: use Claude's native structured outputs instead.
-        return LangChainAnswerGenerator(llm, method="json_schema")
 
     if provider == "openai":
         from langchain_openai import ChatOpenAI
 
-        llm = ChatOpenAI(
+        return ChatOpenAI(
             model=model,
             api_key=require_key(
                 settings.openai_api_key, "OPENAI_API_KEY", "CHAT_PROVIDER", provider
@@ -116,19 +131,19 @@ def make_answer_generator(settings: Settings) -> LangChainAnswerGenerator:
             use_responses_api=True,
             # Questions may hold health data; nothing here reads them back.
             store=False,
-            timeout=REQUEST_TIMEOUT_SECONDS,
-            max_retries=MAX_RETRIES,
+            max_tokens=max_tokens,
+            timeout=timeout,
+            max_retries=max_retries,
             reasoning_effort=REASONING_EFFORT,
         )
-        return LangChainAnswerGenerator(llm, method="json_schema")
 
     from langchain_google_genai import ChatGoogleGenerativeAI
 
-    llm = ChatGoogleGenerativeAI(
+    return ChatGoogleGenerativeAI(
         model=model,
         temperature=0,
         google_api_key=settings.google_api_key,
-        timeout=REQUEST_TIMEOUT_SECONDS,
-        max_retries=MAX_RETRIES,
+        max_output_tokens=max_tokens,
+        timeout=timeout,
+        max_retries=max_retries,
     )
-    return LangChainAnswerGenerator(llm)

@@ -6,6 +6,7 @@ from assistant.agent.graph import (
     Route,
     build_graph,
 )
+from assistant.agent.rewriter import Turn
 from assistant.knowledge.store import SearchResult
 
 THRESHOLD = 0.6
@@ -115,3 +116,73 @@ def test_hands_off_when_the_model_cites_nothing():
     state, _, _ = run("precisa de jejum?", [section("jejum", 0.7)], uncited)
 
     assert state["handoff_reason"] == HandoffReason.NOT_GROUNDED
+
+
+SATURDAY = [Turn("que horas vocês abrem?", "Das 7h às 19h, de segunda a sexta.")]
+
+
+class FakeRewriter:
+    def __init__(self, rewritten: str = "", error: Exception | None = None):
+        self.rewritten = rewritten
+        self.error = error
+        self.calls: list[tuple[str, list[Turn]]] = []
+
+    def rewrite(self, question: str, history) -> str:
+        self.calls.append((question, list(history)))
+        if self.error:
+            raise self.error
+        return self.rewritten
+
+
+class RecordingGenerator(FakeGenerator):
+    def __init__(self, answer: GeneratedAnswer = GOOD):
+        super().__init__(answer)
+        self.questions: list[str] = []
+
+    def generate(self, question: str, sections: list[SearchResult]) -> GeneratedAnswer:
+        self.questions.append(question)
+        return super().generate(question, sections)
+
+
+def run_follow_up(question: str, rewriter: FakeRewriter, history=SATURDAY):
+    retriever, generator = FakeRetriever([section("jejum", 0.82)]), RecordingGenerator()
+    graph = build_graph(retriever, generator, THRESHOLD, rewriter=rewriter)
+    state = graph.invoke({"question": question, "history": history})
+    return state, retriever, generator
+
+
+def test_a_follow_up_is_rewritten_before_retrieval_and_generation():
+    rewriter = FakeRewriter("a clínica abre no sábado?")
+
+    state, retriever, generator = run_follow_up("e no sábado?", rewriter)
+
+    assert rewriter.calls == [("e no sábado?", SATURDAY)]
+    assert retriever.questions == ["a clínica abre no sábado?"]
+    assert generator.questions == ["a clínica abre no sábado?"]
+    assert state["route"] == Route.ANSWERED
+
+
+def test_without_history_the_question_is_not_rewritten():
+    rewriter = FakeRewriter("outra pergunta")
+
+    _, retriever, _ = run_follow_up("precisa de jejum?", rewriter, history=[])
+
+    assert rewriter.calls == []
+    assert retriever.questions == ["precisa de jejum?"]
+
+
+def test_a_failed_rewrite_falls_back_to_the_patients_message():
+    state, retriever, _ = run_follow_up("e no sábado?", FakeRewriter(error=TimeoutError("model")))
+
+    assert retriever.questions == ["e no sábado?"]
+    assert state["route"] == Route.ANSWERED
+
+
+def test_guardrails_read_the_patients_own_words_not_the_rewrite():
+    rewriter = FakeRewriter("a clínica abre no sábado?")
+
+    state, retriever, _ = run_follow_up("e se eu tiver falta de ar?", rewriter)
+
+    assert state["route"] == Route.EMERGENCY
+    assert rewriter.calls == []
+    assert retriever.questions == []
