@@ -1,4 +1,16 @@
-from assistant.agent.generator import SYSTEM_PROMPT, format_sections
+import logging
+
+import pytest
+from langchain_core.messages import AIMessage
+
+from assistant.agent.generator import (
+    CACHE_BREAKPOINT,
+    SYSTEM_PROMPT,
+    GeneratedAnswer,
+    LangChainAnswerGenerator,
+    build_messages,
+    format_sections,
+)
 from assistant.knowledge.store import SearchResult
 
 
@@ -14,18 +26,6 @@ def test_prompt_forbids_clinical_advice_and_invented_facts():
     assert "Never diagnose" in SYSTEM_PROMPT
     assert "Do not invent" in SYSTEM_PROMPT
 
-
-import logging  # noqa: E402
-
-import pytest  # noqa: E402
-from langchain_core.messages import AIMessage  # noqa: E402
-
-from assistant.agent.generator import (  # noqa: E402
-    CACHE_BREAKPOINT,
-    GeneratedAnswer,
-    LangChainAnswerGenerator,
-    build_messages,
-)
 
 SECTIONS = [
     SearchResult("agendamento#cancelar", "a.md", "Agendamento", "Cancelar", "Ligue.", 1.0),
