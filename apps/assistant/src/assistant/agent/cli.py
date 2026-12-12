@@ -8,9 +8,7 @@ import argparse
 from assistant.agent.generator import make_answer_generator
 from assistant.agent.graph import build_graph
 from assistant.config import Settings
-from assistant.knowledge.embeddings import make_embedder
-from assistant.knowledge.ingest import warn_if_index_stale
-from assistant.knowledge.store import KnowledgeStore
+from assistant.knowledge.retrieval import open_retrieval
 
 
 def main() -> None:
@@ -19,22 +17,20 @@ def main() -> None:
     args = parser.parse_args()
 
     settings = Settings()
-    embedder = make_embedder(settings)
-    store = KnowledgeStore.connect(settings.database_url, settings.embedding_dimensions)
-    try:
-        warn_if_index_stale(settings.knowledge_base_dir, store, embedder)
+    with open_retrieval(settings) as retrieval:
         graph = build_graph(
-            retrieve=lambda q: store.search(embedder.embed_query(q), settings.retrieval_top_k),
+            retrieve=retrieval.retrieve,
             generator=make_answer_generator(settings),
-            score_threshold=settings.handoff_score_threshold,
+            score_threshold=retrieval.score_threshold,
         )
         result = graph.invoke({"question": args.question})
-    finally:
-        store.close()
 
     print(f"[{result['route']}] {result.get('handoff_reason', '')}".rstrip())
-    for section in result.get("sections", []):
-        print(f"  {section.score:.3f}  {section.id}")
+    if retrieval.score_threshold is None:
+        print(f"  {retrieval.summary}")
+    else:
+        for section in result.get("sections", []):
+            print(f"  {section.score:.3f}  {section.id}")
     print()
     print(result["reply"])
 

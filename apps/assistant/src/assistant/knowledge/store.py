@@ -26,7 +26,8 @@ class SearchResult:
     section: str
     content: str
     score: float
-    """Cosine similarity between the question and the chunk, from -1 to 1."""
+    """Cosine similarity between the question and the chunk, from -1 to 1. In
+    `full_context` mode nothing is ranked, and every section scores 1.0."""
 
 
 class KnowledgeStore:

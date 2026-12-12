@@ -38,9 +38,14 @@ class FakeGenerator:
 GOOD = GeneratedAnswer(answerable=True, answer="Faça jejum de 8 horas.", cited_ids=["jejum"])
 
 
-def run(question: str, results: list[SearchResult], answer: GeneratedAnswer = GOOD):
+def run(
+    question: str,
+    results: list[SearchResult],
+    answer: GeneratedAnswer = GOOD,
+    threshold: float | None = THRESHOLD,
+):
     retriever, generator = FakeRetriever(results), FakeGenerator(answer)
-    state = build_graph(retriever, generator, THRESHOLD).invoke({"question": question})
+    state = build_graph(retriever, generator, threshold).invoke({"question": question})
     return state, retriever, generator
 
 
@@ -115,3 +120,29 @@ def test_hands_off_when_the_model_cites_nothing():
     state, _, _ = run("precisa de jejum?", [section("jejum", 0.7)], uncited)
 
     assert state["handoff_reason"] == HandoffReason.NOT_GROUNDED
+
+
+def test_without_a_threshold_every_section_reaches_the_model():
+    # full_context mode: nothing is ranked, so there is no similarity gate.
+    state, _, generator = run(
+        "precisa de jejum?", [section("jejum", 1.0), section("outro", 1.0)], threshold=None
+    )
+
+    assert [s.id for s in generator.received[0]] == ["jejum", "outro"]
+    assert state["route"] == Route.ANSWERED
+
+
+def test_without_a_threshold_the_grounding_gate_still_hands_off():
+    hallucinated = GeneratedAnswer(answerable=True, answer="Custa R$ 90.", cited_ids=["vacinas"])
+
+    state, _, _ = run("quanto custa?", [section("jejum", 1.0)], hallucinated, threshold=None)
+
+    assert state["handoff_reason"] == HandoffReason.NOT_GROUNDED
+
+
+def test_without_a_threshold_guardrails_still_run_first():
+    state, retriever, generator = run("falta de ar", [section("jejum", 1.0)], threshold=None)
+
+    assert state["route"] == Route.EMERGENCY
+    assert retriever.questions == []
+    assert generator.received == []

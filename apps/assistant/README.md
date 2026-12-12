@@ -2,8 +2,9 @@
 
 Python service that answers patients' questions about the clinic with **RAG**
 (retrieval-augmented generation) over [`knowledge-base/`](../../knowledge-base), using
-**pgvector** for semantic search. Answers can come from Gemini, Claude (Anthropic) or OpenAI,
-and embeddings from Gemini or OpenAI, chosen in `.env`.
+**pgvector** for semantic search, or with the whole knowledge base in the prompt when it is
+small. Answers can come from Gemini, Claude (Anthropic) or OpenAI, and embeddings from Gemini
+or OpenAI, chosen in `.env`.
 
 A **LangGraph** workflow decides, for each message, whether to answer (citing the section
 it used), hand off to the clinic team, or send emergency instructions. A RabbitMQ worker
@@ -102,6 +103,34 @@ flowchart TD
    embedding model, so re-running the ingestion only embeds what changed and deletes removed
    sections. Changing the model re-embeds everything.
 
+## Choosing the retrieval
+
+`RETRIEVAL_MODE` decides how the agent finds the sections it answers from. The rest of the
+graph is the same: guardrails first, and an answer only when it cites sections it was given.
+
+| | `vector` (default) | `full_context` |
+| --- | --- | --- |
+| What the model gets | The top `RETRIEVAL_TOP_K` sections from pgvector, above the similarity threshold | Every section, read from `knowledge-base/` at startup |
+| Needs | An embeddings key, Postgres with pgvector, `assistant-ingest` after each change | Only the chat model's key |
+| Off-topic questions | Handed off before the model, by the calibrated similarity threshold | Handed off by the model (`answerable: false`) and the grounding gate |
+| Prompt size | Constant as the knowledge base grows | Grows with it: startup fails above 200,000 characters (about 50,000 tokens) |
+| Prompt cache | Sections change with each question | Same prompt for every question. With Claude it is marked as a cache breakpoint, so later questions read it from the cache at a fraction of the input price. OpenAI and Gemini cache a repeated prefix on their own |
+
+**When to use which.** This knowledge base is about 2,000 tokens: it fits in the prompt, so
+`full_context` drops the index, the ingestion step and the second vendor, and the model sees
+every section, so a question worded far from the section's text can still be answered.
+`vector` is the choice once the knowledge base is too large to send with every question,
+or when the cheapest possible handoff matters: an off-topic question never reaches the model.
+
+**Measuring it.** The worker logs each answer's input tokens and how many came from the cache.
+`assistant-eval --agent` runs in both modes on the same questions, so a switch is decided by
+route accuracy and sources, not by taste. The retrieval metrics (hit@k, MRR, threshold) only
+exist in `vector` mode.
+
+```bash
+RETRIEVAL_MODE=full_context CHAT_PROVIDER=anthropic uv run assistant-eval --agent
+```
+
 ## Choosing the LLM providers
 
 | Provider | `CHAT_PROVIDER` default model | `EMBEDDING_PROVIDER` default model | Key |
@@ -155,7 +184,8 @@ knowledge base once with `docker compose run --rm assistant-worker assistant-ing
 Configuration comes from the repository `.env`: the provider keys (`GOOGLE_API_KEY`,
 `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`), `CHAT_PROVIDER`, `CHAT_MODEL`, `EMBEDDING_PROVIDER`,
 `EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS`, `ASSISTANT_DATABASE_URL`, `RABBITMQ_URL`,
-`RETRIEVAL_TOP_K` and `HANDOFF_SCORE_THRESHOLD`. Set `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` to trace each
+`RETRIEVAL_MODE`, `RETRIEVAL_TOP_K` and `HANDOFF_SCORE_THRESHOLD`. With
+`RETRIEVAL_MODE=full_context`, skip `assistant-ingest`: the embeddings settings are not used. Set `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` to trace each
 graph run in LangSmith. After changing `EMBEDDING_DIMENSIONS`, run
 `uv run assistant-ingest --rebuild`.
 
@@ -169,6 +199,8 @@ graph run in LangSmith. After changing `EMBEDDING_DIMENSIONS`, run
   human instead of answering.
 - with `--agent`, the **route accuracy** of the whole graph (answered, handoff or emergency)
   and how often it answered citing the expected section.
+
+With `RETRIEVAL_MODE=full_context` nothing is ranked, so only `--agent` runs.
 
 ## Tests
 
