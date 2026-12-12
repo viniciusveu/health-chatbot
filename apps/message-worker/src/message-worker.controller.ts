@@ -12,7 +12,12 @@ import { InternalContextOptions, QueuesEnum } from '@app/shared/enums';
 import { MessageDataDto, type ReceivedMessageDto } from '@app/shared/dtos';
 import { LoggingService } from '@app/logging';
 import { ack, deadLetter, retryLater } from '@app/rabbitmq';
-import { TwilioSignatureGuard } from './guards/twilio-signature.guard';
+import {
+  TwilioSignatureGuard,
+  TwilioSignedUrl,
+} from './guards/twilio-signature.guard';
+import { DeliveryStatusService } from './delivery-status.service';
+import { deliveryStatusFromTwilio } from './twilio-delivery-status';
 import { MessageTracingInterceptor } from '@app/telemetry';
 
 // A span for each RabbitMQ message it handles
@@ -24,6 +29,7 @@ export class MessageWorkerController {
   constructor(
     private readonly messageWorkerService: MessageWorkerService,
     private readonly loggingService: LoggingService,
+    private readonly deliveryStatusService: DeliveryStatusService,
   ) {}
 
   /**
@@ -87,4 +93,32 @@ export class MessageWorkerController {
       data.MessageSid,
     );
   }
+
+  /**
+   * Twilio's status callback for a message the worker sent (see
+   * TwilioService.sendWhatsappMessage), signed like the webhook but over
+   * TWILIO_STATUS_CALLBACK_URL. Statuses before the send (queued,
+   * sending) are acknowledged and not recorded.
+   */
+  @Post('status')
+  @UseGuards(TwilioSignatureGuard)
+  @TwilioSignedUrl('TWILIO_STATUS_CALLBACK_URL')
+  async deliveryStatus(@Body() data: TwilioStatusCallback): Promise<void> {
+    const status = deliveryStatusFromTwilio(data?.MessageStatus);
+    if (!status || typeof data.MessageSid !== 'string' || !data.MessageSid) {
+      return;
+    }
+    await this.deliveryStatusService.record(
+      data.MessageSid,
+      status,
+      typeof data.ErrorCode === 'string' ? data.ErrorCode : undefined,
+    );
+  }
+}
+
+/** The fields of a Twilio status callback this worker reads */
+interface TwilioStatusCallback {
+  MessageSid?: unknown;
+  MessageStatus?: unknown;
+  ErrorCode?: unknown;
 }

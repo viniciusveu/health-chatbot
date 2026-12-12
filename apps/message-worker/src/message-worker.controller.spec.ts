@@ -3,6 +3,7 @@ import { MessageWorkerController } from './message-worker.controller';
 import { MessageWorkerService } from './message-worker.service';
 import { MessageDataDto, type ReceivedMessageDto } from '@app/shared/dtos';
 import { TwilioSignatureGuard } from './guards/twilio-signature.guard';
+import { DeliveryStatusService } from './delivery-status.service';
 import { LoggingService } from '@app/logging';
 import { Logger } from '@nestjs/common';
 import type { RmqContext } from '@nestjs/microservices';
@@ -59,6 +60,7 @@ describe('MessageWorkerController', () => {
           useValue: mockMessageWorkerService,
         },
         { provide: LoggingService, useValue: mockLoggingService },
+        { provide: DeliveryStatusService, useValue: { record: jest.fn() } },
       ],
     })
       .overrideGuard(TwilioSignatureGuard)

@@ -55,6 +55,11 @@ export class TwilioService {
   async sendWhatsappMessage(to: string, body: string): Promise<string> {
     const from =
       'whatsapp:' + this.configService.get<string>('TWILIO_PHONE_NUMBER');
+    // Where Twilio reports the delivery status (POST /messages/status).
+    // Unset, as in local runs without a public URL, nothing is reported.
+    const statusCallback = this.configService.get<string>(
+      'TWILIO_STATUS_CALLBACK_URL',
+    );
 
     const message = await retryWithBackoff(
       () =>
@@ -62,6 +67,7 @@ export class TwilioService {
           from,
           to: 'whatsapp:' + to,
           body,
+          ...(statusCallback && { statusCallback }),
         }),
       {
         retries: this.numberFromConfig('TWILIO_MAX_RETRIES', 3),

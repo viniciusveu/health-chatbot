@@ -131,6 +131,19 @@ model Appointment_Details {
   Appointment    Appointment @relation(fields: [appointment_id], references: [id])
 }
 
+/// The delivery status of a WhatsApp the message-worker sent, from the
+/// provider's status callbacks, by the provider's message id (MessageLog.sid).
+/// Kept apart from MessageLog because a callback can arrive before the send
+/// is recorded. Callbacks can arrive out of order too, so a status only
+/// replaces one of lower rank (DELIVERY_STATUS_RANK).
+model MessageDelivery {
+  sid       String   @id
+  status    String
+  rank      Int
+  errorCode String?  @map("error_code")
+  updatedAt DateTime @map("updated_at") @db.Timestamptz(3)
+}
+
 /// Transactional outbox: a message for RabbitMQ, written in the same
 /// transaction as the change that produced it, so the change and the message
 /// are saved together or not at all. The outbox relay (libs/outbox) publishes

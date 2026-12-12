@@ -126,6 +126,11 @@ sequenceDiagram
 - Twilio sends are retried with exponential backoff and full jitter, but only on errors where
   the message certainly was not sent (429, 503, connection refused). The Messages API has no
   idempotency key, so a blind retry could text a patient twice.
+- Delivery status from Twilio's status callbacks. Each sent message's status (sent, delivered,
+  read, undelivered, failed) is stored in `MessageDelivery`, normalized so that another
+  provider only needs its own adapter. Callbacks can arrive out of order and more than once, so
+  a status only replaces one that comes earlier in the lifecycle: a late `sent` never
+  overwrites `delivered`. Failed deliveries are logged as warnings with Twilio's error code.
 - The assistant acks a question only after the broker confirms the reply (publisher confirms).
   If the model or the database fails, or a question waits in the queue past its TTL, the
   patient gets a handoff to a human (or the emergency message) instead of silence. Messages
@@ -218,7 +223,9 @@ docker compose run --rm assistant-worker assistant-ingest   # embed the knowledg
 - Twilio's incoming-message webhook goes to `message-worker` at
   `http://localhost:4000/messages/webhook`. Expose it with a tunnel, configure the full URL in
   the Twilio console, and set `TWILIO_WEBHOOK_URL` to that same URL, path included
-  (`https://<tunnel-host>/messages/webhook`): Twilio signs that exact URL.
+  (`https://<tunnel-host>/messages/webhook`): Twilio signs that exact URL. For delivery status,
+  set `TWILIO_STATUS_CALLBACK_URL` to `https://<tunnel-host>/messages/status`; each send then
+  asks Twilio to post its status changes there.
 - Dry run without any external service: `NODE_ENV=test` mocks the Twilio send and
   `LLM_PROVIDER=fake` replaces the LLM, so the whole flow runs and is logged in `MessageLog`.
 - HubSpot setup (pipeline, properties and webhook subscription) is described in
@@ -283,6 +290,10 @@ docs/               integration guides
   queues keep a 120 s TTL, and RabbitMQ keeps a message's expiry when it delivers it again, so
   a consumer that dies after a handler ran for over two minutes leaves an expired message. A
   longer TTL needs the queues recreated.
+- **Order per patient is not enforced yet.** Two messages to the same patient can be sent
+  concurrently, and WhatsApp does not promise to deliver them in the order they were sent.
+  The delivery status above is the first step: the next one holds a patient's next message
+  until the previous one was delivered.
 - **The Python assistant is not traced yet.** A question it answers ends the trace of the
   message that asked it, and its reply starts a new one in message-worker.
 - **Conversation state** is derived from the last outbound message. A dedicated conversation

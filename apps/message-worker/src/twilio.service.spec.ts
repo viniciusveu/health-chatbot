@@ -20,10 +20,10 @@ function networkError(code: string) {
   return Object.assign(new Error(code), { code });
 }
 
-function buildService() {
+function buildService(env: Record<string, string> = ENV) {
   const configService = {
-    get: (key: string) => ENV[key],
-    getOrThrow: (key: string) => ENV[key],
+    get: (key: string) => env[key],
+    getOrThrow: (key: string) => env[key],
   } as unknown as ConfigService;
 
   const service = new TwilioService(configService);
@@ -67,6 +67,22 @@ describe('isRetryableTwilioError', () => {
 });
 
 describe('TwilioService.sendWhatsappMessage', () => {
+  it('asks Twilio to report the delivery status when a callback URL is set', async () => {
+    const { service, create } = buildService({
+      ...ENV,
+      TWILIO_STATUS_CALLBACK_URL: 'https://chatbot.example.com/messages/status',
+    });
+    create.mockResolvedValue({ sid: 'SM123' });
+
+    await service.sendWhatsappMessage('+5511999999999', 'Olá!');
+
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        statusCallback: 'https://chatbot.example.com/messages/status',
+      }),
+    );
+  });
+
   it('sends the message through the WhatsApp channel', async () => {
     const { service, create } = buildService();
     create.mockResolvedValue({ sid: 'SM123' });
