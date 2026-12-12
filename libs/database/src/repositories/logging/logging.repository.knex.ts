@@ -55,4 +55,9 @@ export class LoggingRepositoryKnex implements LoggingRepositoryInterface {
       .first();
     return log ?? null;
   }
+
+  async findById(id: number): Promise<LogDto | null> {
+    const log = await this.knexService.db('msgLogging').where({ id }).first();
+    return log ?? null;
+  }
 }

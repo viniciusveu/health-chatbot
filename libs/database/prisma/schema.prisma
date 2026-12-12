@@ -92,6 +92,9 @@ model Appointment {
   ambulance_id        Int?
   date_time           DateTime
   status              String
+  /// When status last changed. A confirmation request received before it
+  /// was answered since (see staleReason in chatbot-core).
+  status_changed_at   DateTime?
   reason              String
   Physician           Physician            @relation(fields: [physician_id], references: [id])
   Patient             Patient              @relation(fields: [patient_id], references: [id])

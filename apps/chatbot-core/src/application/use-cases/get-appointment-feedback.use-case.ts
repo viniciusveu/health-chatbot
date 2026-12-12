@@ -5,6 +5,9 @@ import { describeError, stackFrames } from '@app/shared/helpers';
 import { AppointmentRepository } from '../../infrastructure/repositories/appointment.repository';
 import { OutboxRelay, sendMessage } from '@app/outbox';
 import { LoggingService } from '@app/logging';
+import { ContextOptions } from '@app/shared/enums';
+import { staleReason } from '../event-relevance';
+import { FeedbackRepository } from '../../infrastructure/repositories/feedback.repository';
 
 @Injectable()
 export class GetAppointmentFeedbackUseCase {
@@ -12,6 +15,7 @@ export class GetAppointmentFeedbackUseCase {
 
   constructor(
     private readonly appointmentRepository: AppointmentRepository,
+    private readonly feedbackRepository: FeedbackRepository,
     private readonly loggingService: LoggingService,
     private readonly outboxRelay: OutboxRelay,
     private readonly generativeAI: TextGenerator,
@@ -25,6 +29,20 @@ export class GetAppointmentFeedbackUseCase {
 
       if (!appointment) {
         throw new Error('Agendamento não encontrado.');
+      }
+
+      // A late or replayed event whose message no longer applies is skipped,
+      // before the LLM is called.
+      const stale = staleReason(ContextOptions.COLLECT_FEEDBACK, appointment, {
+        now: new Date(),
+        hasFeedback: await this.feedbackRepository.hasAppointmentFeedback(
+          appointment.id,
+        ),
+      });
+      if (stale) {
+        this.logger.log(`Event ${data.eventId} skipped: ${stale}`);
+        await this.loggingService.eventSkipped(data.eventId);
+        return;
       }
 
       const textPrompt = `Generate a short, natural-sounding WhatsApp message in Portuguese asking the people how much they like the consultation from 0 to 5. 

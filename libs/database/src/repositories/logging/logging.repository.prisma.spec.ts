@@ -267,6 +267,21 @@ describe('LoggingRepositoryPrisma', () => {
     });
   });
 
+  describe('findById', () => {
+    it('reads the row, or null when there is none', async () => {
+      const { prisma, repository } = buildPrisma();
+      prisma.messageLog.findUnique
+        .mockResolvedValueOnce({ id: 7 })
+        .mockResolvedValueOnce(null);
+
+      await expect(repository.findById(7)).resolves.toEqual({ id: 7 });
+      await expect(repository.findById(8)).resolves.toBeNull();
+      expect(prisma.messageLog.findUnique).toHaveBeenCalledWith({
+        where: { id: 7 },
+      });
+    });
+  });
+
   describe('findByContactInfo', () => {
     it('returns the logs in id order, so the last one is the latest', async () => {
       const { prisma, repository } = buildPrisma();

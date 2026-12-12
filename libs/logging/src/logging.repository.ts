@@ -55,4 +55,9 @@ export class LoggingRepository implements LoggingRepositoryInterface {
     const repo = this.repositoryFactory.getLoggingRepository();
     return repo.findByIdempotencyKey(idempotencyKey);
   }
+
+  findById(id: number): Promise<LogDto | null> {
+    const repo = this.repositoryFactory.getLoggingRepository();
+    return repo.findById(id);
+  }
 }

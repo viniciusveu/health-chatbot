@@ -21,6 +21,6 @@ export class AppointmentRepositoryKnex implements AppointmentRepositoryInterface
     return await this.knexService
       .db('appointments')
       .where({ id: appointmentId })
-      .update({ status });
+      .update({ status, status_changed_at: new Date() });
   }
 }
