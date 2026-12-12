@@ -49,4 +49,5 @@ export interface LoggingRepositoryInterface {
   renewClaim(id: number, token: string, leaseMs: number): Promise<boolean>;
   findByContactInfo(contactInfo: string): Promise<LogDto[]>;
   findByIdempotencyKey(idempotencyKey: string): Promise<LogDto | null>;
+  findById(id: number): Promise<LogDto | null>;
 }

@@ -41,6 +41,11 @@ export class LoggingService {
     return this.loggingRepository.findByIdempotencyKey(idempotencyKey);
   }
 
+  /** The row of event or message `id`, if there is one */
+  async findById(id: number): Promise<LogDto | null> {
+    return this.loggingRepository.findById(id);
+  }
+
   /**
    * Registers an incoming event. With `outbox`, the messages it builds from
    * the new event id are saved in the same transaction, and the outbox relay
@@ -210,6 +215,16 @@ export class LoggingService {
     } catch (error) {
       throw new Error(error, { cause: error });
     }
+  }
+
+  /**
+   * Records that an event was not acted on because it no longer applies,
+   * say a confirmation request replayed after the patient confirmed. No
+   * message is sent, and the row gets no contact, so it never counts as
+   * the last step of the patient's conversation.
+   */
+  async eventSkipped(id: number): Promise<void> {
+    await this.update(id, { status: LogStatus.EVENT_SKIPPED });
   }
 
   async messageSent({ id, sid, msgError }: Partial<LogDto>): Promise<void> {

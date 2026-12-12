@@ -5,6 +5,8 @@ import { describeError, stackFrames } from '@app/shared/helpers';
 import { AppointmentRepository } from '../../infrastructure/repositories/appointment.repository';
 import { OutboxRelay, sendMessage } from '@app/outbox';
 import { LoggingService } from '@app/logging';
+import { ContextOptions } from '@app/shared/enums';
+import { staleReason } from '../event-relevance';
 
 @Injectable()
 export class ConfirmAppointmentUseCase {
@@ -27,7 +29,24 @@ export class ConfirmAppointmentUseCase {
         throw new Error('Agendamento não encontrado.');
       }
 
-      const textPrompt = `Generate a short, natural-sounding WhatsApp message in Portuguese, askink the patient if they want to confirm the tomorrow appointment with Sim or Não. 
+      // A late or replayed event whose message no longer applies is skipped,
+      // before the LLM is called.
+      const stale = staleReason(
+        ContextOptions.CONFIRM_APPOINTMENT,
+        appointment,
+        {
+          now: new Date(),
+          receivedAt: (await this.loggingService.findById(data.eventId))
+            ?.receivedAt,
+        },
+      );
+      if (stale) {
+        this.logger.log(`Event ${data.eventId} skipped: ${stale}`);
+        await this.loggingService.eventSkipped(data.eventId);
+        return;
+      }
+
+      const textPrompt = `Generate a short, natural-sounding WhatsApp message in Portuguese, asking the patient if they want to confirm their upcoming appointment with Sim or Não. 
         
         Use the following details:
         - Patient's first name: ${appointment.Patient.name}

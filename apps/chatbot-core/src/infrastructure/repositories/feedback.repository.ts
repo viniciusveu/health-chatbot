@@ -11,4 +11,10 @@ export class FeedbackRepository implements FeedbackRepositoryInterface {
     const repo = this.repositoryFactory.getFeedbackRepository();
     return outbox ? repo.create(data, outbox) : repo.create(data);
   }
+
+  hasAppointmentFeedback(appointmentId: number): Promise<boolean> {
+    return this.repositoryFactory
+      .getFeedbackRepository()
+      .hasAppointmentFeedback(appointmentId);
+  }
 }
