@@ -1,8 +1,10 @@
 import os
+from datetime import timedelta
 
 import psycopg
 import pytest
 
+from assistant.agent.rewriter import Turn
 from assistant.db import open_pool
 from assistant.worker.interactions import TABLE, Interaction, InteractionStore
 
@@ -14,6 +16,9 @@ def pool():
     pool = open_pool(os.environ["TEST_DATABASE_URL"], max_size=1)
     with pool.connection() as conn:
         conn.execute(f"DROP TABLE IF EXISTS {TABLE}")
+        # Owned by chatbot-core (Prisma). The assistant reads only these two columns.
+        conn.execute('DROP TABLE IF EXISTS "MessageLog"')
+        conn.execute('CREATE TABLE "MessageLog" (id integer PRIMARY KEY, patient_phone text)')
     yield pool
     pool.close()
 
@@ -83,3 +88,36 @@ def test_recovers_after_the_database_drops_the_connection(store, pool):
     store.record(interaction(1))
 
     assert store.exists(1)
+
+
+PATIENT, OTHER = "+5511999990001", "+5511999990002"
+WINDOW = timedelta(minutes=30)
+
+
+def inbound(pool, *rows: tuple[int, str]) -> None:
+    with pool.connection() as conn:
+        for event_id, phone in rows:
+            conn.execute(
+                'INSERT INTO "MessageLog" (id, patient_phone) VALUES (%s, %s)', (event_id, phone)
+            )
+
+
+def test_recent_turns_are_the_same_patients_latest_ones_oldest_first(store, pool):
+    inbound(pool, (1, PATIENT), (2, OTHER), (3, PATIENT), (4, PATIENT), (5, PATIENT))
+    store.record(interaction(1, question="q1", reply="r1"))
+    store.record(interaction(2, question="de outro paciente", reply="r2"))
+    store.record(interaction(3, question="q3", reply="r3"))
+    store.record(interaction(4, question="q4", reply="r4"))
+
+    turns = store.recent_turns(5, limit=2, window=WINDOW)
+
+    assert turns == [Turn("q3", "r3"), Turn("q4", "r4")]
+
+
+def test_old_turns_are_not_part_of_the_conversation(store, pool):
+    inbound(pool, (1, PATIENT), (2, PATIENT))
+    store.record(interaction(1))
+    with pool.connection() as conn:
+        conn.execute(f"UPDATE {TABLE} SET created_at = now() - interval '2 hours'")
+
+    assert store.recent_turns(2, limit=3, window=WINDOW) == []

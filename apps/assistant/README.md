@@ -35,7 +35,9 @@ sequenceDiagram
   guardrails. Cancelling cannot be undone by the patient, so "não vou conseguir ir" is not
   read as a cancellation: it goes to the assistant too. When a confirmation is pending,
   chatbot-core sends a `followUp` ("Para confirmar sua consulta, responda sim ou não.") that
-  the assistant appends to its answer, so the assistant itself stays stateless.
+  the assistant appends to its answer. The assistant keeps no conversation state of its
+  own either: for a follow-up it reads the patient's recent turns from the tables it
+  already writes (see [Follow-up questions](#follow-up-questions)).
 - **One contract, two languages.** Nest's RabbitMQ transport sends `{"pattern", "data"}`
   JSON straight to a queue. [`worker/contract.py`](src/assistant/worker/contract.py)
   mirrors the TypeScript DTOs and the queue arguments of `generateQueueOptions`, and an
@@ -69,7 +71,8 @@ flowchart TD
     S([question]) --> G{guardrails}
     G -->|emergency terms| EM[emergency: call SAMU 192]
     G -->|asks for a human| H1[handoff: requested]
-    G -->|otherwise| R[retrieve top-k from pgvector]
+    G -->|otherwise| C[condense: rewrite a follow-up with the recent turns]
+    C --> R[retrieve top-k from pgvector]
     R -->|top score below threshold| H2[handoff: low confidence]
     R -->|confident| GEN[generate with structured output]
     GEN -->|not answerable, no citation, or cites a section it was not given| H3[handoff: not grounded]
@@ -87,6 +90,28 @@ flowchart TD
   questions unanswerable, so they go to the team.
 - **Handoffs carry a reason** (`requested_by_patient`, `low_retrieval_score`,
   `answer_not_grounded`), so the team can tell why the assistant stayed out.
+
+## Follow-up questions
+
+On WhatsApp a patient asks "vocês abrem no sábado?" and then "e no domingo?", or "aceitam o
+Vida Prime?" and then "e quanto custa?". Each message reaches the worker alone, so the
+second one would find nothing and go to the team.
+
+- **The history comes from the database, not from the message.** `assistant_interactions`
+  already stores every question and reply, keyed by the inbound message id. Joined with
+  `MessageLog` on the patient's number, it gives the patient's last `HISTORY_TURNS` turns
+  (3 by default) from the last `HISTORY_WINDOW_MINUTES` (30). The chatbot-core contract does
+  not change, and the table still keeps no phone number.
+- **A rewrite, not a longer prompt.** When there is history, the `condense` node asks the
+  chat model to turn the new message into one standalone question ("a clínica abre no
+  domingo?"). Retrieval and the answer use that question, so the similarity gate and the
+  grounding gate work exactly as for a first message. The rewrite prompt treats the
+  conversation as data and asks for the question only, never an answer.
+- **Fails toward the old behaviour.** If the history cannot be read or the rewrite fails,
+  comes back empty or runs long, the patient's own message goes on. The guardrails always
+  read the patient's own words, before any rewriting.
+- **Cost.** One extra model call, and only for messages with recent history. Set
+  `HISTORY_TURNS=0` to turn it off.
 
 ## How retrieval works
 
@@ -155,7 +180,7 @@ knowledge base once with `docker compose run --rm assistant-worker assistant-ing
 Configuration comes from the repository `.env`: the provider keys (`GOOGLE_API_KEY`,
 `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`), `CHAT_PROVIDER`, `CHAT_MODEL`, `EMBEDDING_PROVIDER`,
 `EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS`, `ASSISTANT_DATABASE_URL`, `RABBITMQ_URL`,
-`RETRIEVAL_TOP_K` and `HANDOFF_SCORE_THRESHOLD`. Set `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` to trace each
+`RETRIEVAL_TOP_K`, `HANDOFF_SCORE_THRESHOLD`, `HISTORY_TURNS` and `HISTORY_WINDOW_MINUTES`. Set `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` to trace each
 graph run in LangSmith. After changing `EMBEDDING_DIMENSIONS`, run
 `uv run assistant-ingest --rebuild`.
 
@@ -168,7 +193,8 @@ graph run in LangSmith. After changing `EMBEDDING_DIMENSIONS`, run
   that best separates them. The agent uses that threshold to decide when to hand off to a
   human instead of answering.
 - with `--agent`, the **route accuracy** of the whole graph (answered, handoff or emergency)
-  and how often it answered citing the expected section.
+  and how often it answered citing the expected section. Cases with a `history` are
+  follow-ups: only the agent run uses them, through the rewrite.
 
 ## Tests
 

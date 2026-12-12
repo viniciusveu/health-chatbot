@@ -63,6 +63,18 @@ class Settings(BaseSettings):
         alias="HANDOFF_SCORE_THRESHOLD",
         description="Below this similarity the assistant hands off. Calibrate with assistant-eval.",
     )
+    history_turns: int = Field(
+        default=3,
+        ge=0,
+        alias="HISTORY_TURNS",
+        description="Earlier turns used to understand a follow-up. 0 turns it off.",
+    )
+    history_window_minutes: int = Field(
+        default=30,
+        gt=0,
+        alias="HISTORY_WINDOW_MINUTES",
+        description="Only turns this recent count as the same conversation.",
+    )
 
     @field_validator(
         "chat_model",

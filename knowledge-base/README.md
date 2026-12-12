@@ -19,6 +19,8 @@ Content the patient assistant uses to answer questions over WhatsApp (RAG).
 (`expected`) or `null` when the assistant must hand off to a human (clinical questions,
 emergencies, topics the clinic did not document). An optional `route` overrides the route the
 agent should take (`answered`, `handoff` or `emergency`); by default it is `answered` when
-`expected` is set and `handoff` otherwise. The set measures retrieval quality (hit rate and
+`expected` is set and `handoff` otherwise. An optional `history` lists earlier turns (`question` and `reply`) for a
+follow-up such as "e no domingo?": the agent evaluation passes them to the graph, which rewrites
+the question with them, and the retrieval metrics leave these cases out. The set measures retrieval quality (hit rate and
 MRR) and the agent's routing whenever the chunking, embedding model, prompt or threshold
 changes.

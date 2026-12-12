@@ -4,7 +4,8 @@ Kept free of RabbitMQ so it can be tested with fakes. The order of the steps
 is what makes the worker safe to run with at-least-once delivery:
 
 1. skip the question if this `event_id` was already answered;
-2. answer with the LangGraph agent, and fall back to a human handoff if the
+2. read the patient's recent turns (best effort: a follow-up without context
+   is still answered), then answer with the LangGraph agent, and fall back to a human handoff if the
    agent fails (model or database down): the patient always gets a reply;
 3. publish the reply, and let a failure propagate so the broker redelivers;
 4. record the interaction. A crash between 3 and 4 can repeat an answer,
@@ -17,23 +18,33 @@ twice), with a fixed reply instead of the agent.
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import timedelta
 from enum import StrEnum
 from typing import Any
 
 from assistant.agent.graph import EMERGENCY_MESSAGE, HANDOFF_MESSAGE, HandoffReason, Route
 from assistant.agent.guardrails import is_emergency
+from assistant.agent.rewriter import Turn
 from assistant.worker.contract import AssistantQuestion, send_message_packet
 from assistant.worker.interactions import Interaction, InteractionRepository
 
 logger = logging.getLogger(__name__)
 
-Answer = Callable[[str], Mapping[str, Any]]
-"""Runs the agent for a question and returns its final state."""
+Answer = Callable[[str, Sequence[Turn]], Mapping[str, Any]]
+"""Runs the agent for a question and the patient's recent turns, and returns its final state."""
 
 Publish = Callable[[bytes], Awaitable[None]]
 """Publishes a packet to the message worker queue, confirmed by the broker."""
+
+
+@dataclass(frozen=True)
+class HistoryPolicy:
+    """How much of the conversation the agent sees. `turns=0` turns it off."""
+
+    turns: int = 0
+    window: timedelta = timedelta(minutes=30)
 
 
 class Outcome(StrEnum):
@@ -51,10 +62,17 @@ class _Result:
 
 
 class QuestionHandler:
-    def __init__(self, answer: Answer, interactions: InteractionRepository, publish: Publish):
+    def __init__(
+        self,
+        answer: Answer,
+        interactions: InteractionRepository,
+        publish: Publish,
+        history: HistoryPolicy = HistoryPolicy(),
+    ):
         self._answer = answer
         self._interactions = interactions
         self._publish = publish
+        self._history = history
 
     async def handle(self, question: AssistantQuestion) -> Outcome:
         return await self._reply(question, lambda: self._run_agent(question))
@@ -97,11 +115,26 @@ class QuestionHandler:
             logger.exception("event_id=%s idempotency check failed", event_id)
             return False
 
+    async def _recent_turns(self, event_id: int) -> list[Turn]:
+        if self._history.turns <= 0:
+            return []
+        try:
+            return await asyncio.to_thread(
+                self._interactions.recent_turns,
+                event_id,
+                self._history.turns,
+                self._history.window,
+            )
+        except Exception:
+            logger.exception("event_id=%s could not read recent turns", event_id)
+            return []
+
     async def _run_agent(self, question: AssistantQuestion) -> _Result:
+        history = await self._recent_turns(question.event_id)
         try:
             # The graph is synchronous (LLM and database calls). A thread keeps
             # the event loop free for RabbitMQ heartbeats during slow answers.
-            state = await asyncio.to_thread(self._answer, question.question)
+            state = await asyncio.to_thread(self._answer, question.question, history)
             sections = state.get("sections") or []
             return _Result(
                 reply=state["reply"],

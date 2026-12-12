@@ -70,7 +70,7 @@ def test_agent_metrics():
         EvalCase("dor no peito", "urgencias", route="emergency"),
     ]
 
-    report = evaluate_agent(cases, lambda question: states[question])
+    report = evaluate_agent(cases, lambda question, history: states[question])
 
     assert report.route_accuracy == 0.75
     assert report.answered_with_expected_source == 0.5

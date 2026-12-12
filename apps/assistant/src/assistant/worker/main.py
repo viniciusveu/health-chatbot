@@ -24,12 +24,14 @@ import contextlib
 import logging
 import signal
 from collections.abc import Awaitable, Callable
+from datetime import timedelta
 
 import aio_pika
 from aio_pika.abc import AbstractChannel, AbstractIncomingMessage, AbstractQueue
 
 from assistant.agent.generator import make_answer_generator
 from assistant.agent.graph import HandoffReason, build_graph
+from assistant.agent.rewriter import make_question_rewriter
 from assistant.config import Settings
 from assistant.db import open_pool
 from assistant.knowledge.embeddings import make_embedder
@@ -42,7 +44,7 @@ from assistant.worker.contract import (
     nest_queue_arguments,
     parse_question,
 )
-from assistant.worker.handler import Publish, QuestionHandler
+from assistant.worker.handler import HistoryPolicy, Publish, QuestionHandler
 from assistant.worker.interactions import InteractionStore
 
 logger = logging.getLogger("assistant.worker")
@@ -176,19 +178,23 @@ async def run(settings: Settings, stop: asyncio.Event) -> None:
         interactions = InteractionStore(pool)
         interactions.ensure_schema()
         logger.info(
-            "answers: %s %s; embeddings: %s %s (%d dims); handoff below %.2f similarity",
+            "answers: %s %s; embeddings: %s %s (%d dims); handoff below %.2f similarity; "
+            "follow-ups read the last %d turns within %d min",
             settings.chat_provider,
             settings.resolved_chat_model,
             settings.embedding_provider,
             embedder.model_name,
             embedder.dimensions,
             settings.handoff_score_threshold,
+            settings.history_turns,
+            settings.history_window_minutes,
         )
         warn_if_index_stale(settings.knowledge_base_dir, store, embedder)
         graph = build_graph(
             retrieve=lambda q: store.search(embedder.embed_query(q), settings.retrieval_top_k),
             generator=make_answer_generator(settings),
             score_threshold=settings.handoff_score_threshold,
+            rewriter=make_question_rewriter(settings) if settings.history_turns else None,
         )
 
         connection = await aio_pika.connect_robust(settings.rabbitmq_url)
@@ -197,9 +203,15 @@ async def run(settings: Settings, stop: asyncio.Event) -> None:
         questions, dead_letters = await declare_topology(channel)
 
         handler = QuestionHandler(
-            answer=lambda question: graph.invoke({"question": question}),
+            answer=lambda question, history: graph.invoke(
+                {"question": question, "history": list(history)}
+            ),
             interactions=interactions,
             publish=make_publisher(channel),
+            history=HistoryPolicy(
+                turns=settings.history_turns,
+                window=timedelta(minutes=settings.history_window_minutes),
+            ),
         )
         consumers = {
             questions: Consumer(process_question, handler),

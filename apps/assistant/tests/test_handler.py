@@ -1,12 +1,14 @@
 import asyncio
 import json
+from datetime import timedelta
 
 import pytest
 
 from assistant.agent.graph import EMERGENCY_MESSAGE, HANDOFF_MESSAGE, HandoffReason
+from assistant.agent.rewriter import Turn
 from assistant.knowledge.store import SearchResult
 from assistant.worker.contract import AssistantQuestion
-from assistant.worker.handler import Outcome, QuestionHandler
+from assistant.worker.handler import HistoryPolicy, Outcome, QuestionHandler
 from tests.fakes import InMemoryInteractions, RecordingPublisher
 
 QUESTION = AssistantQuestion(event_id=7, contact="+5511999999999", question="Precisa de jejum?")
@@ -26,19 +28,22 @@ class FakeAgent:
         self.state = state or ANSWERED_STATE
         self.error = error
         self.questions: list[str] = []
+        self.histories: list = []
 
-    def __call__(self, question: str):
+    def __call__(self, question: str, history=()):
         self.questions.append(question)
+        self.histories.append(list(history))
         if self.error:
             raise self.error
         return self.state
 
 
-def make(agent=None, interactions=None, publisher=None):
+def make(agent=None, interactions=None, publisher=None, history=None):
     agent = agent or FakeAgent()
     interactions = interactions or InMemoryInteractions()
     publisher = publisher or RecordingPublisher()
-    return QuestionHandler(agent, interactions, publisher), agent, interactions, publisher
+    handler = QuestionHandler(agent, interactions, publisher, history or HistoryPolicy())
+    return handler, agent, interactions, publisher
 
 
 def sent(publisher: RecordingPublisher) -> list[dict]:
@@ -181,3 +186,40 @@ def test_an_unanswered_question_that_was_answered_is_skipped():
 
     assert outcome is Outcome.DUPLICATE
     assert len(publisher.packets) == 1
+
+
+EARLIER = Turn("vocês abrem no sábado?", "Sim, das 8h às 12h.\n\nFonte: Atendimento > Horário")
+
+
+def test_gives_the_agent_the_patients_recent_turns():
+    window = timedelta(minutes=30)
+    interactions = InMemoryInteractions(turns=[EARLIER])
+    handler, agent, _, _ = make(
+        interactions=interactions, history=HistoryPolicy(turns=3, window=window)
+    )
+
+    asyncio.run(handler.handle(QUESTION))
+
+    assert interactions.turn_requests == [(7, 3, window)]
+    assert agent.histories == [[EARLIER]]
+
+
+def test_answers_without_history_when_it_cannot_be_read():
+    interactions = InMemoryInteractions(turns=[EARLIER])
+    interactions.fail_turns = True
+    handler, agent, _, publisher = make(interactions=interactions, history=HistoryPolicy(turns=3))
+
+    assert asyncio.run(handler.handle(QUESTION)) is Outcome.ANSWERED
+
+    assert agent.histories == [[]]
+    assert sent(publisher)[0]["message"] == ANSWERED_STATE["reply"]
+
+
+def test_history_is_not_read_when_turned_off():
+    interactions = InMemoryInteractions(turns=[EARLIER])
+    handler, agent, _, _ = make(interactions=interactions)
+
+    asyncio.run(handler.handle(QUESTION))
+
+    assert interactions.turn_requests == []
+    assert agent.histories == [[]]

@@ -8,14 +8,19 @@ The table does two jobs:
   team must answer, and their reasons show where the knowledge base has gaps.
 
 The patient's number is not copied here. The team finds it through
-`message_log.id = event_id`, so personal data stays in one place.
+`message_log.id = event_id`, so personal data stays in one place. The same
+join gives the assistant a patient's recent turns, so a follow-up such as
+"e no sábado?" can be understood.
 """
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Protocol
 
 from psycopg_pool import ConnectionPool
+
+from assistant.agent.rewriter import Turn
 
 TABLE = "assistant_interactions"
 
@@ -35,6 +40,8 @@ class InteractionRepository(Protocol):
     def exists(self, event_id: int) -> bool: ...
 
     def record(self, interaction: Interaction) -> None: ...
+
+    def recent_turns(self, event_id: int, limit: int, window: timedelta) -> list[Turn]: ...
 
 
 class InteractionStore:
@@ -86,3 +93,25 @@ class InteractionStore:
                     interaction.reply,
                 ),
             )
+
+    def recent_turns(self, event_id: int, limit: int, window: timedelta) -> list[Turn]:
+        """The patient's last `limit` answered messages before `event_id`, within
+        `window` of now, oldest first. The patient is found through the inbound
+        row in "MessageLog" (written by chatbot-core), by its E.164 number."""
+        with self._pool.connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT earlier.question, earlier.reply
+                FROM "MessageLog" latest
+                JOIN "MessageLog" patient_log
+                    ON patient_log.patient_phone = latest.patient_phone
+                JOIN {TABLE} earlier ON earlier.event_id = patient_log.id
+                WHERE latest.id = %(event_id)s
+                  AND patient_log.id < %(event_id)s
+                  AND earlier.created_at > now() - %(window)s
+                ORDER BY patient_log.id DESC
+                LIMIT %(limit)s
+                """,
+                {"event_id": event_id, "window": window, "limit": limit},
+            ).fetchall()
+        return [Turn(question, reply) for question, reply in reversed(rows)]
